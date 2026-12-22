@@ -68,9 +68,26 @@ async fn with_no_llm_provider_ai_drafts_are_refused_as_node_refuses_them() -> Te
     w.store
         .upsert_action_item(action_item(ACTION_1, INC_1, "Add alerts"))
         .await?;
+    if let Some(pool) = w.store.pg_pool() {
+        sqlx::query(
+            r#"INSERT INTO "CodeRepository"
+               ("_id", "version", "projectId", "name", "slug", "repositoryHostedAt",
+                "organizationName", "repositoryName", "gitHubAppInstallationId")
+               VALUES ($1::uuid, 1, $2::uuid, 'Backend', 'backend-unconf', 'GitHub', 'acme', 'backend', '99999')"#,
+        )
+        .bind(REPO_1)
+        .bind(PROJ)
+        .execute(pool)
+        .await?;
+    }
     let editor = w.sign_in(
         MEMBER,
-        &["IncidentViewer", "EditIncidentPostmortemActionItem"],
+        &[
+            "IncidentViewer",
+            "EditIncidentPostmortemActionItem",
+            "ReadCodeRepository",
+            "EditCodeRepository",
+        ],
     )?;
     let answer = w
         .post(
@@ -98,7 +115,11 @@ async fn with_no_providers_a_call_keeps_its_transcript_and_its_summary_failed() 
         .await?;
     let caller = w.sign_in(
         MEMBER,
-        &["CreateIncidentVideoCall", "ReadIncidentVideoCall"],
+        &[
+            "ReadProjectIncident",
+            "CreateIncidentVideoCall",
+            "ReadIncidentVideoCall",
+        ],
     )?;
 
     let (status, body) = w
@@ -501,7 +522,12 @@ async fn public_note_reach_names_the_event_as_event_id_for_note_writers() -> Tes
     let viewer = w.sign_in(LIMITED, &["IncidentViewer"])?;
     let editor = w.sign_in(
         MEMBER,
-        &["EditIncidentPublicNote", "CreateIncidentEpisodePublicNote"],
+        &[
+            "ReadProjectIncident",
+            "ReadIncidentEpisode",
+            "EditIncidentPublicNote",
+            "CreateIncidentEpisodePublicNote",
+        ],
     )?;
     for (uri, event) in [
         ("/incident/public-note-reach", "incident"),
@@ -575,6 +601,19 @@ async fn a_private_episode_is_there_only_for_those_it_is_private_to() -> TestRes
     let perms = &["ProjectMember", "EditIncidentEpisode"];
     let member = w.sign_in(MEMBER, perms)?;
     let teammate = w.sign_in_to(LIMITED, PROJ, allow(perms), &[TEAM_1])?;
+    if let Some(pool) = w.store.pg_pool() {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId",
+                 "hasAcceptedInvitation", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2::uuid, $3::uuid, $4::uuid, TRUE, now(), now())"#,
+        )
+        .bind(uuid::Uuid::new_v4())
+        .bind(PROJ)
+        .bind(TEAM_1)
+        .bind(LIMITED)
+        .execute(pool)
+        .await?;
+    }
 
     let postmortem = format!("/incident-episode/generate-postmortem-from-ai/{EP_1}");
     let reach = "/incident-episode/public-note-reach";
@@ -863,7 +902,14 @@ async fn episode_member_adds_need_create_permission_and_say_why_a_record_is_not_
         w.post(uri, &read_only, body.clone()).await?.0,
         StatusCode::UNPROCESSABLE_ENTITY
     );
-    let adder = w.sign_in(MEMBER, &["CreateIncidentEpisodeMember"])?;
+    let adder = w.sign_in(
+        MEMBER,
+        &[
+            "CreateIncidentEpisodeMember",
+            "ReadIncidentEpisode",
+            "ReadProjectIncident",
+        ],
+    )?;
     let answer = w
         .post(
             uri,
@@ -910,7 +956,10 @@ async fn episode_member_adds_need_create_permission_and_say_why_a_record_is_not_
         )
         .await?;
     assert_eq!(answer.0, StatusCode::UNPROCESSABLE_ENTITY);
-    let adder = w.sign_in(MEMBER, &["CreateAlertEpisodeMember"])?;
+    let adder = w.sign_in(
+        MEMBER,
+        &["CreateAlertEpisodeMember", "ReadAlertEpisode", "ReadAlert"],
+    )?;
     let answer = w
         .post(
             uri,

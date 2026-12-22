@@ -3,17 +3,26 @@
 //! registers (`FeatureSet/Workflow/Index.ts`) queues the run.
 
 use async_trait::async_trait;
+use axum::extract::State as AxumState;
+use axum::routing::{get, post};
+use axum::{Json as AxumJson, Router};
 use fred::prelude::KeysInterface;
 use ou_cache::ValkeyCacheBackend;
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::{
+    EmailError, EmailMessage, MailTransport, MicrosoftTeamsClient, MicrosoftTeamsCloud, SlackClient,
+};
 use ou_workflow::{
     ApprovalDecision, ApprovalStatus, ApprovalStore, ExecuteWorkflowRequest, InMemoryWorkflowQueue,
-    InMemoryWorkflowStore, QueuedWorkflowJob, ValkeyApprovalStorage, WorkflowDefinition,
-    WorkflowEdge, WorkflowEngine, WorkflowError, WorkflowGraph, WorkflowNode, WorkflowQueue,
-    WorkflowRunAs, WorkflowStatus,
+    InMemoryWorkflowStore, LiveIntegrationBackend, QueuedWorkflowJob, ValkeyApprovalStorage,
+    WorkflowDefinition, WorkflowEdge, WorkflowEngine, WorkflowError, WorkflowGraph, WorkflowNode,
+    WorkflowQueue, WorkflowRunAs, WorkflowStatus, WorkspaceAuthLoader, WorkspaceAuthRecord,
 };
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use tokio::net::TcpListener;
 
 const PROJECT: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const WORKFLOW: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
@@ -333,5 +342,213 @@ async fn a_request_made_on_one_replica_is_decided_and_resumed_on_another(
         .contains(&format!("Approved by {SECOND} (2/2 approvals).")));
     assert!(done.logs.contains("went ahead"));
     let _: i64 = second_valkey.client().del(vec![key, index]).await?;
+    Ok(())
+}
+
+#[derive(Debug)]
+struct StaticWorkspaceAuth {
+    base_url: String,
+}
+
+#[async_trait]
+impl WorkspaceAuthLoader for StaticWorkspaceAuth {
+    async fn load_auth_token(
+        &self,
+        _project_id: &str,
+        workspace_type: &str,
+    ) -> Result<Option<String>, WorkflowError> {
+        Ok(self
+            .load_auth_record(_project_id, workspace_type)
+            .await?
+            .map(|r| r.auth_token))
+    }
+
+    async fn load_auth_record(
+        &self,
+        _project_id: &str,
+        workspace_type: &str,
+    ) -> Result<Option<WorkspaceAuthRecord>, WorkflowError> {
+        Ok(match workspace_type {
+            "Slack" => Some(WorkspaceAuthRecord {
+                auth_token: "xoxb-test-token".to_owned(),
+                misc_data: None,
+            }),
+            "MicrosoftTeams" => Some(WorkspaceAuthRecord {
+                auth_token: "teams-test-token".to_owned(),
+                misc_data: Some(json!({
+                    "serviceUrl": self.base_url,
+                    "teamId": "team-1",
+                })),
+            }),
+            "Mattermost" => Some(WorkspaceAuthRecord {
+                auth_token: "mm-test-token".to_owned(),
+                misc_data: Some(json!({
+                    "serverUrl": self.base_url,
+                    "teamId": "mm-team-1",
+                })),
+            }),
+            _ => None,
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+struct RecordingMailTransport {
+    sent: Mutex<Vec<EmailMessage>>,
+}
+
+#[async_trait]
+impl MailTransport for RecordingMailTransport {
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        self.sent.lock().push(message.clone());
+        Ok(Some("msg-approval-1".to_owned()))
+    }
+
+    fn provider_name(&self) -> &'static str {
+        "recording-test"
+    }
+}
+
+/// Regression test for #16602 (`R3-T7-05`): `LiveIntegrationBackend` must implement
+/// `"request-approval-notify"` so `RequestApproval`'s `notify-channels` delivers real Slack,
+/// Microsoft Teams, Mattermost, and Email approval notifications instead of returning
+/// `Unsupported integration component`.
+#[tokio::test]
+async fn request_approval_notify_delivers_slack_teams_mattermost_and_email(
+) -> Result<(), Box<dyn std::error::Error>> {
+    type CapturedCalls = Arc<Mutex<Vec<(String, Value)>>>;
+    let calls: CapturedCalls = Arc::new(Mutex::new(Vec::new()));
+    let router = Router::new()
+        .route(
+            "/api/chat.postMessage",
+            post(
+                |AxumState(log): AxumState<CapturedCalls>, AxumJson(body): AxumJson<Value>| async move {
+                    log.lock().push(("slack".to_owned(), body));
+                    AxumJson(json!({ "ok": true, "ts": "1700000000.0001", "channel": "C12345" }))
+                },
+            ),
+        )
+        .route(
+            "/v3/conversations/{conv_id}/activities",
+            post(
+                |AxumState(log): AxumState<CapturedCalls>, AxumJson(body): AxumJson<Value>| async move {
+                    log.lock().push(("teams".to_owned(), body));
+                    AxumJson(json!({ "id": "act-1" }))
+                },
+            ),
+        )
+        .route(
+            "/api/v4/teams/mm-team-1/channels/name/oncall",
+            get(|| async { AxumJson(json!({ "id": "mmchan12345678901234567890" })) }),
+        )
+        .route(
+            "/api/v4/posts",
+            post(
+                |AxumState(log): AxumState<CapturedCalls>, AxumJson(body): AxumJson<Value>| async move {
+                    log.lock().push(("mattermost".to_owned(), body));
+                    AxumJson(json!({ "id": "post-1" }))
+                },
+            ),
+        )
+        .with_state(Arc::clone(&calls));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let base_url = format!("http://{addr}");
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let mail = Arc::new(RecordingMailTransport::default());
+    let permissive_ssrf = SsrfPolicy {
+        allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_owned())],
+        ..SsrfPolicy::default()
+    };
+
+    let live = LiveIntegrationBackend::new()
+        .with_slack_client(Arc::new(SlackClient::new(format!("{base_url}/api"), false)))
+        .with_teams_client(Arc::new(MicrosoftTeamsClient::new(
+            MicrosoftTeamsCloud::Commercial,
+            false,
+        )))
+        .with_workspace_auth_loader(Arc::new(StaticWorkspaceAuth {
+            base_url: base_url.clone(),
+        }))
+        .with_mail_transport(Arc::clone(&mail) as Arc<dyn MailTransport>)
+        .with_dashboard_url("https://oneuptime.example")
+        .with_ssrf_policy(permissive_ssrf);
+
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let mut engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, Arc::clone(&queue) as _);
+    engine.integration_backend = Arc::new(live);
+
+    let mut wf = approval_workflow(true);
+    wf.graph.nodes[1].arguments.insert(
+        "notify-channels".to_owned(),
+        json!("slack:#ops, teams:19:ops-channel@thread.tacv2, mattermost:#oncall, email:approver@example.com"),
+    );
+    store.upsert_workflow(wf);
+
+    let waiting = engine.execute(start(false)).await?;
+    server_handle.abort();
+
+    assert_eq!(waiting.workflow_status, WorkflowStatus::Waiting);
+    assert!(
+        !waiting.logs.contains("Unsupported integration component"),
+        "logs must not report unsupported request-approval-notify: {}",
+        waiting.logs
+    );
+
+    let approval_id = format!("{}:appr", waiting.id);
+    let record = engine
+        .approval_store
+        .get(PROJECT, &approval_id)
+        .await?
+        .ok_or("approval record must exist")?;
+    assert_eq!(
+        record.notified_channels,
+        Some(vec![
+            "slack:#ops".to_owned(),
+            "teams:19:ops-channel@thread.tacv2".to_owned(),
+            "mattermost:#oncall".to_owned(),
+            "email:approver@example.com".to_owned(),
+        ])
+    );
+
+    let recorded_http = calls.lock().clone();
+    assert!(
+        recorded_http.iter().any(|(kind, body)| {
+            kind == "slack"
+                && body["channel"] == json!("ops")
+                && body["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("https://oneuptime.example/dashboard/"))
+        }),
+        "Slack approval card must be delivered: {recorded_http:?}"
+    );
+    assert!(
+        recorded_http.iter().any(|(kind, _)| kind == "teams"),
+        "Teams approval card must be delivered: {recorded_http:?}"
+    );
+    assert!(
+        recorded_http.iter().any(|(kind, body)| {
+            kind == "mattermost"
+                && body["channel_id"] == json!("mmchan12345678901234567890")
+                && body["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("Roll out 1.5"))
+        }),
+        "Mattermost approval card must be delivered: {recorded_http:?}"
+    );
+
+    let sent_emails = mail.sent.lock().clone();
+    assert_eq!(sent_emails.len(), 1);
+    assert_eq!(sent_emails[0].to, "approver@example.com");
+    assert!(sent_emails[0].subject.contains("Deploy"));
+    assert!(sent_emails[0]
+        .text
+        .as_deref()
+        .is_some_and(|b| b.contains("https://oneuptime.example/dashboard/")));
     Ok(())
 }

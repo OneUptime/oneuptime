@@ -54,8 +54,15 @@ pub(super) async fn track_action_items_from_postmortem(
     let incident_id = read_body_id(body_map.get("incidentId"), "incident")?;
 
     // The incident is read with the caller's props: the database layer refuses a caller who
-    // may not read incidents, and one they cannot see is not found.
+    // may not read incidents, and one they cannot see (private, label-excluded, or another
+    // project's) is not found.
     INCIDENT_READ.assert_held(&props, &project_id, "read")?;
+    let incident_not_found = || {
+        DomainError::BadData(
+            "The incident was not found, or you cannot read it. Open the incident again, then track its action items."
+                .to_string(),
+        )
+    };
     let teams = caller_teams(&state, &props, &project_id).await;
     let incident = state
         .incidents_store
@@ -65,12 +72,16 @@ pub(super) async fn track_action_items_from_postmortem(
             i.project_id.eq_ignore_ascii_case(&project_id)
                 && can_access_related_record(&i.privacy, &project_id, &props, &teams)
         })
-        .ok_or_else(|| {
-            DomainError::BadData(
-                "The incident was not found, or you cannot read it. Open the incident again, then track its action items."
-                    .to_string(),
-            )
-        })?;
+        .ok_or_else(incident_not_found)?;
+    assert_record_readable_via_pg(
+        &state,
+        &props,
+        &project_id,
+        "Incident",
+        &incident_id,
+        incident_not_found,
+    )
+    .await?;
 
     // Extract markdown checklist items (`- [ ] ...` or `* [ ] ...`); a checked one is done.
     let listed: Vec<(String, bool)> = incident
@@ -108,6 +119,59 @@ pub(super) async fn track_action_items_from_postmortem(
         // Each item is created with the caller's props.
         assert_credential_can_write(&props)?;
         ACTION_ITEM_CREATE.assert_held(&props, &project_id, "create")?;
+        if let Some(service) = pg_service_for_request(&state) {
+            if let Some(item_table) = find_table("IncidentPostmortemActionItem") {
+                // Enforce PrivateRecordWriteCheck on private parent incidents before inserting.
+                if !props.is_root && incident.privacy.is_private {
+                    if let Ok(inc_uuid) = Uuid::parse_str(&incident_id) {
+                        let reached = service
+                            .private_record_reached(
+                                item_table,
+                                DatabaseRequestType::Create,
+                                inc_uuid,
+                                PRIV_INCIDENT,
+                                &props,
+                            )
+                            .await
+                            .map_err(|e| DomainError::Internal(e.to_string()))?;
+                        if !reached {
+                            return Err(DomainError::NotAuthorized(format!(
+                                "You do not have permission to create postmortem action items for this incident. {}",
+                                private_parent_write_reason(PRIV_INCIDENT.noun)
+                            )));
+                        }
+                    }
+                }
+                let mut caller_props = props.clone();
+                caller_props.tenant_id = Some(project_id.clone());
+                caller_props.is_multi_tenant_request = false;
+                for (title, is_done) in &untracked {
+                    let mut row = PgRow::new();
+                    row.insert("projectId".to_string(), json!(project_id));
+                    row.insert("incidentId".to_string(), json!(incident_id));
+                    row.insert("title".to_string(), json!(title));
+                    row.insert(
+                        "status".to_string(),
+                        json!(if *is_done { "Done" } else { "Open" }),
+                    );
+                    if *is_done {
+                        row.insert(
+                            "closedAt".to_string(),
+                            json!(state.clock.now().to_rfc3339()),
+                        );
+                    }
+                    let create_by = CreateBy::new(row, caller_props.clone());
+                    service
+                        .create_with(item_table, create_by)
+                        .await
+                        .map_err(DomainError::from)?;
+                }
+                return Ok(json_no_cache(&json!({
+                    "trackedCount": untracked.len(),
+                    "listedCount": listed.len(),
+                })));
+            }
+        }
     }
 
     for (title, is_done) in &untracked {
@@ -130,8 +194,11 @@ pub(super) async fn track_action_items_from_postmortem(
     })))
 }
 
-/// `PostmortemActionItemCodeTasks.start`, as far as this port goes: the code task's
-/// repository and gate checks are not ported.
+/// `PostmortemActionItemCodeTasks.start` (`#16598` / `R3-T7-01`): enforces write-capable
+/// session credentials, per-record `IncidentPostmortemActionItem` & `Incident` RBAC,
+/// `PrivateRecordWriteCheck`, `CodeRepository` per-record RBAC (`CodeTaskAccess`),
+/// billing plan / subscription checks, and `CodeTaskGate` readiness before queuing a
+/// Runner-claimable `CodeRequest` `AIRun`.
 pub(super) async fn start_action_item_code_task(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -148,7 +215,8 @@ pub(super) async fn start_action_item_code_task(
     .await?;
     // `ServerProductRoutes.refuseWhileOff(Incidents)`, then `getSignedInProps`.
     refuse_while_off(&state, &props, "Incidents").await?;
-    let _user_id = assert_authenticated_user(&props, SIGNED_IN_USER_REQUIRED)?;
+    let user_id = assert_authenticated_user(&props, SIGNED_IN_USER_REQUIRED)?;
+    assert_credential_can_write(&props)?;
     let project_id = assert_tenant_scoped(&props)?;
 
     let kind = body_map
@@ -166,8 +234,15 @@ pub(super) async fn start_action_item_code_task(
     let repository_id = read_body_id(body_map.get("repositoryId"), "repository")?;
 
     // The item is read with the caller's props: refused without a read permission, and
-    // not found when it is another project's or its private incident is out of sight.
+    // not found when it is another project's, label-excluded, or its private incident is
+    // out of sight.
     ACTION_ITEM_READ.assert_held(&props, &project_id, "read")?;
+    let item_not_found = || {
+        DomainError::BadData(
+            "The action item was not found, or you cannot read it. Open the postmortem again, then ask again."
+                .to_string(),
+        )
+    };
     let item = state
         .incidents_store
         .get_action_item(&action_item_id)
@@ -189,19 +264,89 @@ pub(super) async fn start_action_item_code_task(
                 can_access_related_record(&inc.privacy, &project_id, &props, &teams)
             })
         })
-        .ok_or_else(|| {
-            DomainError::BadData(
-                "The action item was not found, or you cannot read it. Open the postmortem again, then ask again."
-                    .to_string(),
-            )
-        })?;
+        .ok_or_else(item_not_found)?;
+    let incident = incident.ok_or_else(item_not_found)?;
+    assert_record_readable_via_pg(
+        &state,
+        &props,
+        &project_id,
+        "IncidentPostmortemActionItem",
+        &action_item_id,
+        item_not_found,
+    )
+    .await?;
+    assert_record_readable_via_pg(
+        &state,
+        &props,
+        &project_id,
+        "Incident",
+        &item.incident_id,
+        item_not_found,
+    )
+    .await?;
 
+    let edit_action_item_refusal = "Asking OneUptime AI to write an action item's pull request takes permission to edit the action item. Ask a Project Admin for the Edit Postmortem Action Item permission.";
     if !ACTION_ITEM_UPDATE.is_held(&props, &project_id) {
         return Err(DomainError::NotAuthorized(
-            "Asking OneUptime AI to write an action item's pull request takes permission to edit the action item. Ask a Project Admin for the Edit Postmortem Action Item permission."
-                .to_string(),
+            edit_action_item_refusal.to_string(),
         ));
     }
+    assert_record_updatable_via_pg(
+        &state,
+        &props,
+        &project_id,
+        "IncidentPostmortemActionItem",
+        &action_item_id,
+        || DomainError::NotAuthorized(edit_action_item_refusal.to_string()),
+        |_| DomainError::NotAuthorized(edit_action_item_refusal.to_string()),
+    )
+    .await?;
+
+    // PrivateRecordWriteCheck: a private incident's action item can only start a code task
+    // through an owner whose permissions allow updating it (`PostmortemActionItemCodeTasks.ts:154`).
+    if incident.privacy.is_private && !props.is_root {
+        if let Some(service) = pg_service_for_request(&state) {
+            if let (Some(item_table), Ok(inc_uuid)) = (
+                find_table("IncidentPostmortemActionItem"),
+                Uuid::parse_str(&item.incident_id),
+            ) {
+                let reached = service
+                    .private_record_reached(
+                        item_table,
+                        DatabaseRequestType::Update,
+                        inc_uuid,
+                        PRIV_INCIDENT,
+                        &props,
+                    )
+                    .await
+                    .map_err(|e| DomainError::Internal(e.to_string()))?;
+                if !reached {
+                    return Err(DomainError::NotAuthorized(format!(
+                        "You do not have permission to ask for this action item's pull request. {}",
+                        private_parent_write_reason(PRIV_INCIDENT.noun)
+                    )));
+                }
+            }
+        } else if !props.is_master_admin {
+            let is_owner = incident
+                .privacy
+                .owner_user_ids
+                .iter()
+                .any(|u| u.eq_ignore_ascii_case(&user_id))
+                || incident
+                    .privacy
+                    .owner_team_ids
+                    .iter()
+                    .any(|t| teams.iter().any(|ct| ct.eq_ignore_ascii_case(t)));
+            if !is_owner {
+                return Err(DomainError::NotAuthorized(format!(
+                    "You do not have permission to ask for this action item's pull request. {}",
+                    private_parent_write_reason(PRIV_INCIDENT.noun)
+                )));
+            }
+        }
+    }
+
     if item.is_completed {
         return Err(DomainError::BadData(
             "This action item is closed. Reopen it first, then ask OneUptime AI for its pull request."
@@ -209,6 +354,55 @@ pub(super) async fn start_action_item_code_task(
         ));
     }
     assert_project_ai_enabled(&state, &project_id).await?;
+
+    // Billing plan & subscription check (`CodeTaskGate`).
+    if state.is_billing_enabled() && !props.is_root && !props.is_master_admin {
+        if props.is_subscription_unpaid {
+            return Err(DomainError::PaymentRequired(
+                CODE_TASK_SUBSCRIPTION_UNPAID_MESSAGE.to_string(),
+            ));
+        }
+        if props
+            .current_plan
+            .is_some_and(|plan| plan < PlanType::Growth)
+        {
+            return Err(DomainError::PaymentRequired(
+                CODE_TASK_PLAN_REQUIRED_MESSAGE.to_string(),
+            ));
+        }
+    }
+
+    // `CodeTaskAccess.getReadableRepository` + `canAskInRepository` (enforcing per-record
+    // label allow/block & Owned scope on `CodeRepository`).
+    if !CODE_REPOSITORY_READ.is_held(&props, &project_id) {
+        return Err(DomainError::NotFound(
+            CODE_TASK_REPOSITORY_NOT_FOUND_MESSAGE.to_string(),
+        ));
+    }
+    assert_record_readable_via_pg(
+        &state,
+        &props,
+        &project_id,
+        "CodeRepository",
+        &repository_id,
+        || DomainError::NotFound(CODE_TASK_REPOSITORY_NOT_FOUND_MESSAGE.to_string()),
+    )
+    .await?;
+    if !CODE_REPOSITORY_UPDATE.is_held(&props, &project_id) {
+        return Err(DomainError::NotAuthorized(
+            CODE_TASK_ASK_REFUSED_MESSAGE.to_string(),
+        ));
+    }
+    assert_record_updatable_via_pg(
+        &state,
+        &props,
+        &project_id,
+        "CodeRepository",
+        &repository_id,
+        || DomainError::NotAuthorized(CODE_TASK_ASK_REFUSED_MESSAGE.to_string()),
+        |_| DomainError::NotAuthorized(CODE_TASK_ASK_REFUSED_MESSAGE.to_string()),
+    )
+    .await?;
 
     let instructions = body_map
         .get("instructions")
@@ -220,15 +414,20 @@ pub(super) async fn start_action_item_code_task(
             "What you add for OneUptime AI can be at most {MAX_ACTION_ITEM_INSTRUCTIONS_LENGTH} characters. Shorten it, and put the rest in the action item's description."
         )));
     }
+
     let task_id = state
         .ai_provider
-        .start_code_task(
-            &project_id,
-            &item.id,
-            kind,
-            &repository_id,
-            Some(instructions),
-        )
+        .start_code_task_for_caller(&StartCodeTaskRequest {
+            project_id,
+            action_item_id: item.id,
+            kind: kind.to_string(),
+            repository_id,
+            instructions: (!instructions.is_empty()).then(|| instructions.to_string()),
+            user_id: Some(user_id),
+            is_billing_enabled: state.is_billing_enabled(),
+            enforce_gate: true,
+            cache: state.cache_backend(),
+        })
         .await?;
 
     Ok(json_no_cache(&json!({ "taskId": task_id })))
@@ -288,6 +487,18 @@ pub(super) async fn load_authorized_call(
         .await?
         .filter(|c| c.project_id.eq_ignore_ascii_case(project_id))
         .ok_or_else(|| DomainError::NotFound("Video call not found.".to_string()))?;
+
+    // Per-record RBAC on IncidentVideoCall (including @CanAccessIfCanReadOn parent Incident
+    // label allow/block, Owned scope, privacy, and unpaid lockout).
+    assert_record_readable_via_pg(
+        state,
+        props,
+        project_id,
+        "IncidentVideoCall",
+        &call_id,
+        || DomainError::NotFound("Video call not found.".to_string()),
+    )
+    .await?;
 
     // `IncidentVideoCallService` reads a call only of an incident the caller may see
     // (`applyIncidentRelatedRecordPrivacyFilter`): one whose incident is gone is not found.
@@ -695,16 +906,37 @@ pub(super) async fn review_root_cause_suggestion(
             )));
         }
         let root_cause = raw_root_cause.trim();
-        // `IncidentService.updateOneById` with the caller's props.
+        // `IncidentService.updateOneById` with the caller's props (enforcing per-record label
+        // allow/block, Owned scope, PrivateRecordWriteCheck, and AuditLog on PostgreSQL).
         assert_credential_can_write(&props)?;
         INCIDENT_UPDATE.assert_held(&props, &project_id, "update")?;
-        let mut inc = state
-            .incidents_store
-            .get_incident(&call.incident_id)
-            .await?
-            .ok_or_else(|| DomainError::NotFound("Incident not found.".to_string()))?;
-        inc.root_cause = Some(root_cause.to_string());
-        state.incidents_store.upsert_incident(inc).await?;
+        if let Some(service) = pg_service_for_request(&state) {
+            if let Some(inc_table) = find_table("Incident") {
+                let mut caller_props = props.clone();
+                caller_props.tenant_id = Some(project_id.clone());
+                caller_props.is_multi_tenant_request = false;
+                let query = Map::from_iter([
+                    ("_id".to_string(), json!(call.incident_id)),
+                    ("projectId".to_string(), json!(project_id)),
+                ]);
+                let data = Map::from_iter([("rootCause".to_string(), json!(root_cause))]);
+                let updated = service
+                    .update_by(inc_table, UpdateBy::new(query, data, caller_props))
+                    .await
+                    .map_err(DomainError::from)?;
+                if updated == 0 {
+                    return Err(DomainError::NotFound("Incident not found.".to_string()));
+                }
+            }
+        } else {
+            let mut inc = state
+                .incidents_store
+                .get_incident(&call.incident_id)
+                .await?
+                .ok_or_else(|| DomainError::NotFound("Incident not found.".to_string()))?;
+            inc.root_cause = Some(root_cause.to_string());
+            state.incidents_store.upsert_incident(inc).await?;
+        }
     }
 
     call.root_cause_suggestion_status = Some(decision);

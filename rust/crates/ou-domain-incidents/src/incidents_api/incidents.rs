@@ -40,6 +40,16 @@ pub(super) async fn get_incident_postmortem_attachment(
         .filter(|i| i.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Attachment not found".to_string()))?;
 
+    assert_record_readable_via_pg(
+        &state,
+        &props,
+        &project_id,
+        "Incident",
+        &incident_id,
+        || DomainError::NotFound("Attachment not found".to_string()),
+    )
+    .await?;
+
     let teams = caller_teams(&state, &props, &project_id).await;
     if !can_access_related_record(&incident.privacy, &project_id, &props, &teams) {
         return Err(DomainError::NotFound("Attachment not found".to_string()));
@@ -87,7 +97,7 @@ pub(super) async fn generate_incident_postmortem_from_ai(
         ));
     }
 
-    // `findOneById` with the caller's props.
+    // `findOneById` with the caller's props (table permission + label/Owned/unpaid per-record RBAC).
     INCIDENT_READ.assert_held(&props, &project_id, "read")?;
     let incident = state
         .incidents_store
@@ -95,6 +105,15 @@ pub(super) async fn generate_incident_postmortem_from_ai(
         .await?
         .filter(|i| i.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Incident not found".to_string()))?;
+    assert_record_readable_via_pg(
+        &state,
+        &props,
+        &project_id,
+        "Incident",
+        &incident_id,
+        || DomainError::NotFound("Incident not found".to_string()),
+    )
+    .await?;
 
     let teams = caller_teams(&state, &props, &project_id).await;
     if !can_access_related_record(&incident.privacy, &project_id, &props, &teams) {
@@ -157,7 +176,7 @@ pub(super) async fn generate_incident_note_from_ai(
 
     let audience = note_audience_in(&body_map)?;
 
-    // `findOneById` with the caller's props.
+    // `findOneById` with the caller's props (table permission + label/Owned/unpaid per-record RBAC).
     INCIDENT_READ.assert_held(&props, &project_id, "read")?;
     let incident = state
         .incidents_store
@@ -165,6 +184,15 @@ pub(super) async fn generate_incident_note_from_ai(
         .await?
         .filter(|i| i.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Incident not found".to_string()))?;
+    assert_record_readable_via_pg(
+        &state,
+        &props,
+        &project_id,
+        "Incident",
+        &incident_id,
+        || DomainError::NotFound("Incident not found".to_string()),
+    )
+    .await?;
 
     let teams = caller_teams(&state, &props, &project_id).await;
     if !can_access_related_record(&incident.privacy, &project_id, &props, &teams) {
@@ -272,6 +300,10 @@ pub(super) async fn get_incident_public_note_reach(
         .await?
         .filter(|i| i.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Incident not found.".to_string()))?;
+    assert_record_readable_via_pg(&state, &props, &project_id, "Incident", &inc_id, || {
+        DomainError::NotFound("Incident not found.".to_string())
+    })
+    .await?;
     // Read with the caller's props in Node: a private incident they may not see is not found.
     let teams = caller_teams(&state, &props, &project_id).await;
     if !can_access_related_record(&incident.privacy, &project_id, &props, &teams) {

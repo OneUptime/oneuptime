@@ -211,6 +211,49 @@ impl Server {
         .fetch_one(&self.pool)
         .await?)
     }
+
+    async fn step_samples(
+        &self,
+        workflow: &str,
+        cookie: &str,
+        component_ids: &[&str],
+    ) -> Fallible<(StatusCode, Value)> {
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/workflow/step-samples/{workflow}"))
+            .header("content-type", "application/json")
+            .header("tenantid", self.project.as_str())
+            .header("cookie", cookie)
+            .body(Body::from(
+                json!({ "componentIds": component_ids }).to_string(),
+            ))?;
+        let response = self.app.clone().oneshot(request).await?;
+        let status = response.status();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        Ok((status, body))
+    }
+
+    async fn insert_log_with_trace(
+        &self,
+        workflow_id: &str,
+        created_at: chrono::DateTime<Utc>,
+        step_trace: Value,
+    ) -> Fallible<()> {
+        sqlx::query(
+            r#"INSERT INTO "WorkflowLog"
+               (_id, version, "projectId", "workflowId", "workflowStatus", logs, "stepTrace", "createdAt", "updatedAt")
+               VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'Success', '', $4, $5, $5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(&self.project)
+        .bind(workflow_id)
+        .bind(step_trace)
+        .bind(created_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
 }
 
 #[tokio::test]
@@ -279,5 +322,132 @@ async fn a_workflow_that_runs_as_project_owner_is_run_by_hand_only_by_one() -> T
     let (status, _) = server.run(&as_owner, &owner).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(server.runs_of(&as_owner).await?, 1);
+    Ok(())
+}
+
+/// Regression test for #16603 (`R3-T7-06`): `POST /workflow/step-samples/{workflowId}` must
+/// enforce per-record label allow/block RBAC on `Workflow`, paginate past 10 runs (up to 30)
+/// to locate older step samples, and return Node's `Array<StepSample>` wire format.
+#[tokio::test]
+async fn step_samples_enforce_per_record_label_rbac_and_paginate_array_shape() -> TestResult {
+    let Some(server) = Server::start().await? else {
+        return Ok(());
+    };
+    let staging = server.label("Staging").await?;
+    let production = server.label("Production").await?;
+    let on_staging = server
+        .workflow("Staging samples", "Default", Some(&staging))
+        .await?;
+    let on_production = server
+        .workflow("Production samples", "Default", Some(&production))
+        .await?;
+
+    let base_time = Utc::now();
+    // Seed 12 runs on Staging: the oldest run (index 0, page 2) has `legacy-step`,
+    // while the newest 11 runs only have `webhook-1`.
+    server
+        .insert_log_with_trace(
+            &on_staging,
+            base_time - chrono::Duration::minutes(30),
+            json!({
+                "steps": [{
+                    "componentId": "legacy-step",
+                    "status": "Success",
+                    "completedAt": "2026-06-01T12:00:00.000Z",
+                    "returnValues": {
+                        "payload": {
+                            "title": "Database failover",
+                            "apiToken": "secret-tok-999"
+                        }
+                    }
+                }]
+            }),
+        )
+        .await?;
+    for i in 1..=11 {
+        server
+            .insert_log_with_trace(
+                &on_staging,
+                base_time - chrono::Duration::minutes(20 - i),
+                json!({
+                    "steps": [{
+                        "componentId": "webhook-1",
+                        "status": "Success",
+                        "completedAt": "2026-06-01T12:05:00.000Z",
+                        "returnValues": { "status": 200 }
+                    }]
+                }),
+            )
+            .await?;
+    }
+    server
+        .insert_log_with_trace(
+            &on_production,
+            base_time,
+            json!({
+                "steps": [{
+                    "componentId": "prod-step",
+                    "status": "Success",
+                    "completedAt": "2026-06-01T12:10:00.000Z",
+                    "returnValues": { "customerEmail": "vip@example.com" }
+                }]
+            }),
+        )
+        .await?;
+
+    // Staging-scoped member holds ReadWorkflow + ReadWorkflowLog for Staging only.
+    let staging_viewer = server.signed_in(vec![
+        UserPermission::allow("ReadWorkflow").with_labels([staging.as_str()]),
+        UserPermission::allow("ReadWorkflowLog").with_labels([staging.as_str()]),
+    ])?;
+
+    // Denied on Production workflow (per-record label allow enforced on Workflow).
+    let (prod_status, prod_body) = server
+        .step_samples(&on_production, &staging_viewer, &["prod-step"])
+        .await?;
+    assert_eq!(prod_status, StatusCode::UNPROCESSABLE_ENTITY, "{prod_body}");
+
+    // Label-blocked viewer is also denied on Production workflow.
+    let prod_blocked_viewer = server.signed_in(vec![
+        UserPermission::allow("ReadWorkflow"),
+        UserPermission::allow("ReadWorkflowLog"),
+        UserPermission::block("ReadWorkflow").with_labels([production.as_str()]),
+    ])?;
+    let (blocked_status, blocked_body) = server
+        .step_samples(&on_production, &prod_blocked_viewer, &["prod-step"])
+        .await?;
+    assert_eq!(
+        blocked_status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{blocked_body}"
+    );
+
+    // Allowed on Staging workflow: paginates to page 2 to find `legacy-step` and returns
+    // Node's exact `Array<StepSample>` wire format with secret key hidden.
+    let (staging_status, staging_body) = server
+        .step_samples(&on_staging, &staging_viewer, &["legacy-step", "webhook-1"])
+        .await?;
+    assert_eq!(staging_status, StatusCode::OK, "{staging_body}");
+    let samples = staging_body["samples"]
+        .as_array()
+        .ok_or("samples must be a JSON array")?;
+    assert_eq!(samples.len(), 2, "{staging_body}");
+    assert_eq!(samples[0]["componentId"], json!("legacy-step"));
+    let payload_sample = &samples[0]["returnValues"]["payload"];
+    assert_eq!(payload_sample["kind"], json!("Object"));
+    assert_eq!(payload_sample["preview"], json!("2 fields"));
+    assert_eq!(payload_sample["ranAt"], json!("2026-06-01T12:00:00.000Z"));
+    assert_eq!(
+        payload_sample["fields"],
+        json!([
+            { "path": "apiToken", "kind": "Text", "isHidden": true },
+            { "path": "title", "kind": "Text", "preview": "\"Database failover\"" }
+        ])
+    );
+    assert_eq!(samples[1]["componentId"], json!("webhook-1"));
+    assert_eq!(
+        samples[1]["returnValues"]["status"]["kind"],
+        json!("Number")
+    );
     Ok(())
 }

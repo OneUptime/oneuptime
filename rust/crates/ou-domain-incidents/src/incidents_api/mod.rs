@@ -56,7 +56,8 @@ use crate::state::{
     DomainError, DraftKind, DraftRequest, EpisodeKind, EpisodeMemberRecord,
     IncidentVideoCallRecord, IncidentsDomainState, MonitorSummary, NoteAudience, NoteKind,
     OnCallPolicyRecord, OnCallRuleKind, PostmortemActionItemRecord, PrivacyScope,
-    ProviderTranscriptResult, RootCauseSuggestionStatus, StateTimelineRecordKind, WhoWasToldEntry,
+    ProviderTranscriptResult, RootCauseSuggestionStatus, StartCodeTaskRequest,
+    StateTimelineRecordKind, WhoWasToldEntry,
 };
 use crate::state_timeline::can_access_related_record;
 use axum::extract::{Path, Query, State};
@@ -65,8 +66,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::code_task::{
+    CODE_TASK_ASK_REFUSED_MESSAGE, CODE_TASK_PLAN_REQUIRED_MESSAGE,
+    CODE_TASK_REPOSITORY_NOT_FOUND_MESSAGE, CODE_TASK_SUBSCRIPTION_UNPAID_MESSAGE,
+};
 use ou_base_api::wire_response::encode_row_for_wire;
-use ou_db_pg::rbac::RbacEngine;
+use ou_db_pg::rbac::{RbacEngine, SUBSCRIPTION_UNPAID_MESSAGE};
 use ou_db_pg::record_privacy::{
     private_parent_write_reason, ALERT as PRIV_ALERT, ALERT_EPISODE as PRIV_ALERT_EPISODE,
     INCIDENT as PRIV_INCIDENT, INCIDENT_EPISODE as PRIV_INCIDENT_EPISODE,
@@ -74,7 +79,7 @@ use ou_db_pg::record_privacy::{
 use ou_db_pg::table_permission::{missing_permission_refusal, ModelPermissions, TitledPermission};
 use ou_db_pg::{
     find_table, CreateBy, DatabaseRequestType, DbError, FindBy, InteractionProps, PgRow, PgService,
-    PgServiceConfig, SqlxPgExecutor,
+    PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy,
 };
 use ou_schema_ir::{table_permissions as ir_table_permissions, TablePermissionsDescriptor};
 use serde_json::{json, Map, Value};
@@ -823,6 +828,120 @@ pub(crate) const INCIDENT_EPISODE_READ: TableAccess = TableAccess::from_ir(
     ir_table_permissions::INCIDENT_EPISODE,
     DatabaseRequestType::Read,
 );
+
+/// `CodeRepository` read permissions.
+pub(super) const CODE_REPOSITORY_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::CODE_REPOSITORY,
+    DatabaseRequestType::Read,
+);
+
+/// `CodeRepository` update permissions (`CodeTaskAccess.canAskInRepository`).
+pub(super) const CODE_REPOSITORY_UPDATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::CODE_REPOSITORY,
+    DatabaseRequestType::Update,
+);
+
+/// Returns the `PgService` used for per-record RBAC and mutations: the server's registered
+/// `record_service` when wired, or a `PgService` over `incidents_store.pg_pool()` in PG tests.
+pub(super) fn pg_service_for_request(state: &IncidentsDomainState) -> Option<Arc<PgService>> {
+    if let Some(service) = state.record_service() {
+        return Some(service);
+    }
+    state
+        .incidents_store
+        .pg_pool()
+        .map(|pool| Arc::new(active_incidents_pg_service(pool, state)))
+}
+
+/// Enforces per-record `Read` RBAC (label allow/block, `PermissionScope::Owned`, and
+/// unpaid-subscription lockout) via `PgService::find_by` when backed by PostgreSQL
+/// (`#16600` / `R3-T7-03`).
+pub(super) async fn assert_record_readable_via_pg(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    table_name: &str,
+    record_id: &str,
+    not_found_err: impl FnOnce() -> DomainError,
+) -> Result<(), DomainError> {
+    if props.is_subscription_unpaid && !props.is_root && !props.is_master_admin {
+        return Err(DomainError::NotAuthorized(
+            SUBSCRIPTION_UNPAID_MESSAGE.to_string(),
+        ));
+    }
+    let Some(service) = pg_service_for_request(state) else {
+        return Ok(());
+    };
+    let Some(table) = find_table(table_name) else {
+        return Ok(());
+    };
+    let mut caller_props = props.clone();
+    caller_props.tenant_id = Some(project_id.to_string());
+    caller_props.is_multi_tenant_request = false;
+    let query = Map::from_iter([
+        ("_id".to_string(), json!(record_id)),
+        ("projectId".to_string(), json!(project_id)),
+    ]);
+    let select = Map::from_iter([("_id".to_string(), json!(true))]);
+    let found = service
+        .find_by(
+            table,
+            query,
+            Some(&select),
+            None,
+            0,
+            1,
+            &caller_props,
+            false,
+        )
+        .await
+        .map_err(DomainError::from)?;
+    if found.rows.is_empty() {
+        return Err(not_found_err());
+    }
+    Ok(())
+}
+
+/// Enforces per-record `Update` RBAC (label allow/block, `PermissionScope::Owned`, and
+/// unpaid-subscription lockout) via `PgService::find_one_updatable_by_id` when backed by
+/// PostgreSQL (`#16598`, `#16600`).
+pub(super) async fn assert_record_updatable_via_pg(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    table_name: &str,
+    record_id: &str,
+    not_found_err: impl FnOnce() -> DomainError,
+    forbidden_err: impl FnOnce(String) -> DomainError,
+) -> Result<(), DomainError> {
+    if props.is_subscription_unpaid && !props.is_root && !props.is_master_admin {
+        return Err(DomainError::NotAuthorized(
+            SUBSCRIPTION_UNPAID_MESSAGE.to_string(),
+        ));
+    }
+    let Some(service) = pg_service_for_request(state) else {
+        return Ok(());
+    };
+    let Some(table) = find_table(table_name) else {
+        return Ok(());
+    };
+    let Ok(record_uuid) = Uuid::parse_str(record_id) else {
+        return Err(not_found_err());
+    };
+    let mut caller_props = props.clone();
+    caller_props.tenant_id = Some(project_id.to_string());
+    caller_props.is_multi_tenant_request = false;
+    let select = Map::from_iter([("_id".to_string(), json!(true))]);
+    match service
+        .find_one_updatable_by_id(table, record_uuid, &select, &caller_props)
+        .await
+    {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(not_found_err()),
+        Err(DbError::NotAuthorized(msg)) => Err(forbidden_err(msg)),
+        Err(other) => Err(DomainError::from(other)),
+    }
+}
 
 #[cfg(test)]
 mod routes_coverage_tests;

@@ -19,14 +19,22 @@ use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
+use ou_ai::store::{
+    AiPipelineStore, CodeFixClaimer, CodeWorkerKind, LlmLogRecord, LlmLogStatus, PgAiPipelinesStore,
+};
+use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
-use ou_cache::LocalCacheBackend;
+use ou_cache::{
+    AtomicCacheBackend, CacheBackend, CacheError, LocalCacheBackend, ValkeyCacheBackend,
+};
 use ou_config::EnvSource;
 use ou_db_pg::{
-    find_table, CreateBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
-    SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    find_table, CreateBy, DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    PlanType, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
+use ou_domain_incidents::live_ai::LiveAiDraftProvider;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::policy_runs::execute_pending::{execute_pending_runs, ExecutePendingDeps};
 use ou_domain_incidents::policy_runs::in_flight::{
@@ -385,7 +393,7 @@ async fn cloud_p1_01_alert_and_severity_test_pages_and_disable_fallback_pg() -> 
         clock,
         IncidentsSharedParts::in_process(),
     );
-    let app = build_router(state);
+    let app = build_router(Arc::clone(&state));
 
     // 1. Invalid recordKind or mismatched Alert/Incident severity is refused cleanly.
     let (st, bad_kind) = send_router_json(
@@ -550,6 +558,28 @@ async fn cloud_p1_01_alert_and_severity_test_pages_and_disable_fallback_pg() -> 
     assert_eq!(
         no_fb_preview["people"][0]["warningCodes"][0]["code"],
         "NoRuleNoFallback"
+    );
+
+    // Reset the in-process rate-limit cache between Scenario 3 and Scenario 6 so the
+    // 2-minute per-person test-page window (#16604) does not block Scenario 6's separate test.
+    let (st_429, limited_resp) = send_router_json(
+        &app,
+        Method::POST,
+        "/on-call-test-page/page-person",
+        &jwt,
+        project_id,
+        Some(json!({
+            "userId": user_id.to_string(),
+            "recordKind": "Alert",
+            "severityId": alert_sev_warn.to_string(),
+        })),
+    )
+    .await?;
+    assert_eq!(st_429, StatusCode::TOO_MANY_REQUESTS, "{limited_resp}");
+    let fresh_cache = Arc::new(LocalCacheBackend::new(64));
+    state.set_cache(
+        Arc::clone(&fresh_cache) as Arc<dyn CacheBackend>,
+        fresh_cache,
     );
 
     let before_count = transport.sent_messages().len();
@@ -1350,5 +1380,1357 @@ async fn cloud_p1_04_escalation_rule_create_hook_propagates_child_target_errors_
     .await?;
     assert_eq!(joined_count, 1);
 
+    Ok(())
+}
+
+// ============================================================================
+// Audit Round 3 Track 7 Regressions (#16598, #16600, #16601, #16604)
+// ============================================================================
+
+#[derive(Debug)]
+struct FailingAtomicCache;
+
+#[async_trait]
+impl AtomicCacheBackend for FailingAtomicCache {
+    async fn set_if_absent(
+        &self,
+        _key: &str,
+        _value: String,
+        _ttl: StdDuration,
+    ) -> Result<bool, CacheError> {
+        Err(CacheError::Backend("valkey unavailable".to_string()))
+    }
+
+    async fn take(&self, _key: &str) -> Result<Option<String>, CacheError> {
+        Err(CacheError::Backend("valkey unavailable".to_string()))
+    }
+
+    async fn delete_if_value(&self, _key: &str, _expected: &str) -> Result<bool, CacheError> {
+        Err(CacheError::Backend("valkey unavailable".to_string()))
+    }
+}
+
+#[derive(Debug)]
+struct StubProjectLlm {
+    pool: PgPool,
+}
+
+#[async_trait]
+impl ProjectLlm for StubProjectLlm {
+    async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
+        Ok(AiLogResponse {
+            content: "Draft text".to_string(),
+            tool_calls: None,
+            stop_reason: None,
+            reasoning: None,
+            llm_log_id: Uuid::new_v4(),
+            llm_log: LlmLogRecord::new(request.project_id, LlmLogStatus::Success),
+        })
+    }
+
+    async fn assert_project_ai_enabled(&self, project_id: Uuid) -> Result<(), DbError> {
+        let enabled: Option<bool> = sqlx::query_scalar(
+            r#"SELECT COALESCE("enableAi", TRUE) FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        if enabled != Some(true) {
+            return Err(DbError::BadData(
+                "AI features are disabled for this project. Enable them in Project Settings → AI → AI Features."
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn sign_member_jwt(
+    resolver: &InMemoryAuthResolver,
+    project_id: Uuid,
+    user_id: Uuid,
+    permissions: Vec<UserPermission>,
+    team_ids: Vec<String>,
+) -> TestResult<String> {
+    resolver.set_user_global_permissions(
+        user_id.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![project_id.to_string()],
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        },
+    );
+    resolver.set_user_tenant_permissions(
+        user_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions,
+            is_sso_sign_in_awaited: false,
+        },
+        team_ids,
+    );
+    let jwt = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: user_id.to_string(),
+        session_id: Some(Uuid::new_v4().to_string()),
+        is_master_admin: false,
+        exp: Some((Utc::now() + Duration::hours(1)).timestamp()),
+    })?;
+    Ok(jwt)
+}
+
+/// Regression test for #16601 (`R3-T7-04`):
+/// - `POST /on-call-test-page/preview` and `page-person` refuse non-members of the project
+///   with `422 NotAuthorized`, leaking zero cross-tenant `User.name`/`User.email` PII and
+///   creating zero execution logs.
+/// - `PgOnCallStore::resolve_user_profiles` and `resolve_user_display_names` are strictly
+///   scoped to accepted `TeamMember`s of `project_id`.
+#[tokio::test]
+async fn r3_t7_04_test_page_rejects_cross_tenant_user_and_scopes_profiles_pg() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let proj_a = Uuid::new_v4();
+    let proj_b = Uuid::new_v4();
+    let team_a = Uuid::new_v4();
+    let team_b = Uuid::new_v4();
+    let admin_a = Uuid::new_v4();
+    let victim_b = Uuid::new_v4();
+
+    seed_project_and_users(
+        &pool,
+        proj_a,
+        &[(admin_a, "Admin A", "admin-a@tenant-a.example")],
+        team_a,
+    )
+    .await?;
+    seed_project_and_users(
+        &pool,
+        proj_b,
+        &[(victim_b, "Secret Victim B", "victim-b@tenant-b.example")],
+        team_b,
+    )
+    .await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new(SECRET));
+    resolver.add_project(ProjectAuthState {
+        project_id: proj_a.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let jwt_a = sign_member_jwt(
+        &resolver,
+        proj_a,
+        admin_a,
+        vec![
+            UserPermission::allow("ProjectOwner"),
+            UserPermission::allow("ProjectAdmin"),
+            UserPermission::allow("ProjectUser"),
+        ],
+        vec![team_a.to_string()],
+    )?;
+
+    let pg_oncall = Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None));
+    let state = IncidentsDomainState::new(
+        resolver,
+        Arc::new(PgIncidentsStore::new(pool.clone())),
+        Arc::clone(&pg_oncall) as Arc<dyn OnCallStore>,
+        Arc::new(UnconfiguredAiDraftProvider),
+        Arc::new(UnconfiguredTranscriptProvider),
+        Arc::new(RecordingNotificationDispatcher::default()),
+        SECRET.to_string(),
+        Arc::new(ManualClock::new(Utc::now())),
+        IncidentsSharedParts::in_process(),
+    );
+    let app = build_router(state);
+
+    // 1. Cross-tenant preview refused with 422 and zero victim PII in body.
+    let (st_prev, body_prev) = send_router_json(
+        &app,
+        Method::POST,
+        "/on-call-test-page/preview",
+        &jwt_a,
+        proj_a,
+        Some(json!({ "userId": victim_b.to_string() })),
+    )
+    .await?;
+    assert_eq!(st_prev, StatusCode::UNPROCESSABLE_ENTITY, "{body_prev}");
+    let prev_text = body_prev.to_string();
+    assert!(!prev_text.contains("Secret Victim B"));
+    assert!(!prev_text.contains("victim-b@tenant-b.example"));
+
+    // 2. Cross-tenant page-person refused with 422 and zero execution logs created.
+    let (st_page, body_page) = send_router_json(
+        &app,
+        Method::POST,
+        "/on-call-test-page/page-person",
+        &jwt_a,
+        proj_a,
+        Some(json!({ "userId": victim_b.to_string() })),
+    )
+    .await?;
+    assert_eq!(st_page, StatusCode::UNPROCESSABLE_ENTITY, "{body_page}");
+    let exec_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "OnCallDutyPolicyExecutionLog" WHERE "projectId" = $1"#,
+    )
+    .bind(proj_a)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(exec_count, 0);
+
+    // 3. Direct PgOnCallStore profile & display-name lookups are scoped by project_id.
+    let profiles_in_a = pg_oncall
+        .resolve_user_profiles(
+            &proj_a.to_string(),
+            &[victim_b.to_string(), admin_a.to_string()],
+        )
+        .await?;
+    assert!(
+        !profiles_in_a.contains_key(&victim_b.to_string().to_lowercase()),
+        "cross-tenant profile must not be resolved: {profiles_in_a:?}"
+    );
+    assert!(profiles_in_a.contains_key(&admin_a.to_string().to_lowercase()));
+
+    let names_in_a = pg_oncall
+        .resolve_user_display_names(
+            &proj_a.to_string(),
+            &[victim_b.to_string(), admin_a.to_string()],
+        )
+        .await?;
+    assert!(!names_in_a.contains_key(&victim_b.to_string().to_lowercase()));
+    assert_eq!(
+        names_in_a
+            .get(&admin_a.to_string().to_lowercase())
+            .map(String::as_str),
+        Some("Admin A")
+    );
+    Ok(())
+}
+
+/// Regression test for #16604 (`R3-T7-07`):
+/// - Enforces all 3 fail-closed Valkey/cache rate limits (1/person/2m, 1/policy/5m, 20/project/hr)
+///   plus fail-closed 429 when the shared cache backend errors.
+/// - Enforces per-policy label allow/block RBAC through `PgService::find_one_updatable_by_id`.
+/// - Computes real `isPaid`, `paidSmsCount`, `paidCallCount` honoring billing, own Twilio, and
+///   project channel switches.
+#[tokio::test]
+async fn r3_t7_07_test_page_rate_limits_policy_label_rbac_and_real_is_paid_pg() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    let admin_id = Uuid::new_v4();
+    let staging_member_id = Uuid::new_v4();
+    let extra_users: Vec<Uuid> = (0..20).map(|_| Uuid::new_v4()).collect();
+
+    let extra_owned: Vec<(Uuid, String, String)> = extra_users
+        .iter()
+        .enumerate()
+        .map(|(idx, uid)| {
+            (
+                *uid,
+                format!("Member {idx}"),
+                format!("member-{idx}@example.com"),
+            )
+        })
+        .collect();
+    let mut all_users: Vec<(Uuid, &str, &str)> = vec![
+        (admin_id, "Admin", "admin@example.com"),
+        (staging_member_id, "Staging OnCall", "staging@example.com"),
+    ];
+    for (uid, name, email) in &extra_owned {
+        all_users.push((*uid, name.as_str(), email.as_str()));
+    }
+    seed_project_and_users(&pool, project_id, &all_users, team_id).await?;
+
+    // Verified SMS + Call methods on admin_id so preview prices both channels.
+    sqlx::query(
+        r#"INSERT INTO "UserSMS" ("_id", "projectId", "userId", "phone", "verificationCode", "isVerified", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, '+15555550101', '111111', true, 1, now(), now())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(admin_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserCall" ("_id", "projectId", "userId", "phone", "verificationCode", "isVerified", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, '+15555550102', '222222', true, 1, now(), now())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(admin_id)
+    .execute(&pool)
+    .await?;
+
+    // Staging + Production labels and one policy per label.
+    let label_staging = Uuid::new_v4();
+    let label_prod = Uuid::new_v4();
+    for (lid, name, slug) in [
+        (label_staging, "Staging", "staging"),
+        (label_prod, "Production", "production"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+               VALUES ($1, 1, $2, $3, $4, '#000000')"#,
+        )
+        .bind(lid)
+        .bind(project_id)
+        .bind(name)
+        .bind(slug)
+        .execute(&pool)
+        .await?;
+    }
+    let pol_staging = Uuid::new_v4();
+    let pol_prod = Uuid::new_v4();
+    for (pid, name, slug, lid) in [
+        (pol_staging, "Staging Policy", "staging-pol", label_staging),
+        (pol_prod, "Production Policy", "prod-pol", label_prod),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, 1, now(), now())"#,
+        )
+        .bind(pid)
+        .bind(project_id)
+        .bind(name)
+        .bind(slug)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "OnCallDutyPolicyLabel" ("onCallDutyPolicyId", "labelId") VALUES ($1, $2)"#,
+        )
+        .bind(pid)
+        .bind(lid)
+        .execute(&pool)
+        .await?;
+    }
+
+    let resolver = Arc::new(InMemoryAuthResolver::new(SECRET));
+    resolver.add_project(ProjectAuthState {
+        project_id: project_id.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let admin_jwt = sign_member_jwt(
+        &resolver,
+        project_id,
+        admin_id,
+        vec![
+            UserPermission::allow("ProjectOwner"),
+            UserPermission::allow("ProjectAdmin"),
+            UserPermission::allow("ProjectUser"),
+        ],
+        vec![team_id.to_string()],
+    )?;
+    let staging_jwt = sign_member_jwt(
+        &resolver,
+        project_id,
+        staging_member_id,
+        vec![
+            UserPermission::allow("ProjectUser"),
+            UserPermission::allow("EditProjectOnCallDutyPolicy")
+                .with_labels([label_staging.to_string().as_str()]),
+            UserPermission::allow("ReadProjectOnCallDutyPolicy")
+                .with_labels([label_staging.to_string().as_str()]),
+        ],
+        vec![team_id.to_string()],
+    )?;
+
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: SECRET.to_string(),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let shared = match ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? {
+        Some(url) => {
+            let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+            IncidentsSharedParts {
+                cache: Arc::clone(&valkey) as Arc<dyn CacheBackend>,
+                atomic_cache: valkey,
+                audit_log: None,
+            }
+        }
+        None => IncidentsSharedParts::in_process(),
+    };
+    let state = IncidentsDomainState::new(
+        resolver,
+        Arc::new(PgIncidentsStore::new(pool.clone())),
+        Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None)),
+        Arc::new(UnconfiguredAiDraftProvider),
+        Arc::new(UnconfiguredTranscriptProvider),
+        Arc::new(RecordingNotificationDispatcher::default()),
+        SECRET.to_string(),
+        Arc::new(ManualClock::new(Utc::now())),
+        shared,
+    );
+    state.set_record_service(service);
+    state.set_billing_enabled(true);
+    let app = build_router(Arc::clone(&state));
+
+    // 1. Per-policy label RBAC: Staging member can preview/test Staging policy, denied 422 on Production policy.
+    let (st_ok, _) = send_router_json(
+        &app,
+        Method::POST,
+        "/on-call-test-page/preview",
+        &staging_jwt,
+        project_id,
+        Some(json!({ "policyId": pol_staging.to_string() })),
+    )
+    .await?;
+    assert_eq!(st_ok, StatusCode::OK);
+    let (st_deny, deny_body) = send_router_json(
+        &app,
+        Method::POST,
+        "/on-call-test-page/preview",
+        &staging_jwt,
+        project_id,
+        Some(json!({ "policyId": pol_prod.to_string() })),
+    )
+    .await?;
+    assert_eq!(st_deny, StatusCode::UNPROCESSABLE_ENTITY, "{deny_body}");
+    let (st_deny_send, _) = send_router_json(
+        &app,
+        Method::POST,
+        "/on-call-test-page/page-policy",
+        &staging_jwt,
+        project_id,
+        Some(json!({ "policyId": pol_prod.to_string() })),
+    )
+    .await?;
+    assert_eq!(st_deny_send, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 2. Real isPaid cost calculation:
+    // Project defaults have SMS/Call off -> isPaid=false; turning them on with billing=true
+    // and no own Twilio -> paidSmsCount=1, paidCallCount=1, isPaid=true.
+    let (st_off, off_body) = send_router_json(
+        &app,
+        Method::POST,
+        "/on-call-test-page/preview",
+        &admin_jwt,
+        project_id,
+        Some(json!({ "userId": admin_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(st_off, StatusCode::OK, "{off_body}");
+    assert_eq!(off_body["cost"]["isPaid"], json!(false));
+
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "enableSmsNotifications" = TRUE, "enableCallNotifications" = TRUE
+           WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let (st_cost, cost_body) = send_router_json(
+        &app,
+        Method::POST,
+        "/on-call-test-page/preview",
+        &admin_jwt,
+        project_id,
+        Some(json!({ "userId": admin_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(st_cost, StatusCode::OK, "{cost_body}");
+    assert_eq!(cost_body["cost"]["isPaid"], json!(true));
+    assert_eq!(cost_body["cost"]["smsCount"], json!(1));
+    assert_eq!(cost_body["cost"]["callCount"], json!(1));
+    assert_eq!(cost_body["cost"]["paidSmsCount"], json!(1));
+    assert_eq!(cost_body["cost"]["paidCallCount"], json!(1));
+
+    // Add project default Twilio config for SMS only -> paidSmsCount drops to 0, paidCallCount stays 1.
+    let sid = format!("AC{}", "1".repeat(32));
+    let enc_token = ou_crypto::encrypt("twilio-auth-token-secret", SECRET);
+    sqlx::query(
+        r#"INSERT INTO "ProjectCallSMSConfig"
+           ("_id", "version", "projectId", "name", "slug", "providerType", "usedFor",
+            "isProjectDefaultForSms", "twilioAccountSID", "twilioAuthToken", "twilioSmsPhoneNumbers")
+           VALUES ($1, 1, $2, 'Own SMS', 'own-sms', 'Twilio', 'SMS only', TRUE, $3, $4, '+15555550199')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(&sid)
+    .bind(&enc_token)
+    .execute(&pool)
+    .await?;
+    let (_, cost_own_sms) = send_router_json(
+        &app,
+        Method::POST,
+        "/on-call-test-page/preview",
+        &admin_jwt,
+        project_id,
+        Some(json!({ "userId": admin_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(cost_own_sms["cost"]["isPaid"], json!(true));
+    assert_eq!(cost_own_sms["cost"]["paidSmsCount"], json!(0));
+    assert_eq!(cost_own_sms["cost"]["paidCallCount"], json!(1));
+
+    // Disable Call notifications on project -> callCount=0, paidCallCount=0, isPaid=false!
+    sqlx::query(r#"UPDATE "Project" SET "enableCallNotifications" = FALSE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let (_, cost_off_call) = send_router_json(
+        &app,
+        Method::POST,
+        "/on-call-test-page/preview",
+        &admin_jwt,
+        project_id,
+        Some(json!({ "userId": admin_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(cost_off_call["cost"]["callCount"], json!(0));
+    assert_eq!(cost_off_call["cost"]["isPaid"], json!(false));
+
+    // 3. Rate limits (Valkey / shared cache):
+    // 3a. 1/person/2m: 1st succeeds, 2nd returns 429.
+    let (p1, _) = send_router_json(
+        &app,
+        Method::POST,
+        "/on-call-test-page/page-person",
+        &admin_jwt,
+        project_id,
+        Some(json!({ "userId": admin_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(p1, StatusCode::OK);
+    let (p2, p2_body) = send_router_json(
+        &app,
+        Method::POST,
+        "/on-call-test-page/page-person",
+        &admin_jwt,
+        project_id,
+        Some(json!({ "userId": admin_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(p2, StatusCode::TOO_MANY_REQUESTS, "{p2_body}");
+    assert!(p2_body["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("Wait 2 minutes")));
+
+    // 3b. 1/policy/5m: 1st succeeds, 2nd returns 429.
+    let (pol1, _) = send_router_json(
+        &app,
+        Method::POST,
+        "/on-call-test-page/page-policy",
+        &admin_jwt,
+        project_id,
+        Some(json!({ "policyId": pol_staging.to_string() })),
+    )
+    .await?;
+    assert_eq!(pol1, StatusCode::OK);
+    let (pol2, pol2_body) = send_router_json(
+        &app,
+        Method::POST,
+        "/on-call-test-page/page-policy",
+        &admin_jwt,
+        project_id,
+        Some(json!({ "policyId": pol_staging.to_string() })),
+    )
+    .await?;
+    assert_eq!(pol2, StatusCode::TOO_MANY_REQUESTS, "{pol2_body}");
+    assert!(pol2_body["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("Wait 5 minutes")));
+
+    // 3c. 20/project/hour (we already used 2 slots above -> next 18 distinct users succeed, 19th fails 429!).
+    for uid in &extra_users[..18] {
+        let (st, body) = send_router_json(
+            &app,
+            Method::POST,
+            "/on-call-test-page/page-person",
+            &admin_jwt,
+            project_id,
+            Some(json!({ "userId": uid.to_string() })),
+        )
+        .await?;
+        assert_eq!(
+            st,
+            StatusCode::OK,
+            "expected slot under 20/hr to succeed: {body}"
+        );
+    }
+    let (st_cap, cap_body) = send_router_json(
+        &app,
+        Method::POST,
+        "/on-call-test-page/page-person",
+        &admin_jwt,
+        project_id,
+        Some(json!({ "userId": extra_users[18].to_string() })),
+    )
+    .await?;
+    assert_eq!(st_cap, StatusCode::TOO_MANY_REQUESTS, "{cap_body}");
+    assert!(cap_body["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("20 test pages in the last hour")));
+
+    // 3d. Fail-closed when shared cache errors!
+    state.set_cache(
+        Arc::new(LocalCacheBackend::new(16)),
+        Arc::new(FailingAtomicCache),
+    );
+    let (st_fail_closed, fc_body) = send_router_json(
+        &app,
+        Method::POST,
+        "/on-call-test-page/page-person",
+        &admin_jwt,
+        project_id,
+        Some(json!({ "userId": extra_users[19].to_string() })),
+    )
+    .await?;
+    assert_eq!(st_fail_closed, StatusCode::TOO_MANY_REQUESTS, "{fc_body}");
+    assert!(fc_body["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("can't check how often they are sent")));
+    Ok(())
+}
+
+/// Regression test for #16598 (`R3-T7-01`):
+/// - `POST /incident-postmortem-action-item/start-code-task` enforces write-capable credentials,
+///   `PrivateRecordWriteCheck`, `CodeRepository` per-record label/edit RBAC, and `CodeTaskGate`
+///   (connected repo, LLM provider, online Runner).
+/// - Queues a real `"CodeRequest"` `AIRun` carrying `carriedIncidentIds`, `userId`, private-incident
+///   PR redaction instructions, writes `IncidentFeed`, AND is actually claimable by `ou-ai`'s
+///   `PgAiPipelinesStore::claim_next_code_fix_run`!
+#[tokio::test]
+async fn r3_t7_01_postmortem_action_item_code_task_rbac_gate_privacy_and_claim_pg() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    let owner_id = Uuid::new_v4();
+    let other_member_id = Uuid::new_v4();
+    seed_project_and_users(
+        &pool,
+        project_id,
+        &[
+            (owner_id, "Incident Owner", "owner@example.com"),
+            (other_member_id, "Non Owner", "other@example.com"),
+        ],
+        team_id,
+    )
+    .await?;
+
+    let inc_state_id = Uuid::new_v4();
+    let inc_sev_id = Uuid::new_v4();
+    let inc_id = Uuid::new_v4();
+    let item_id = Uuid::new_v4();
+    let label_prod = Uuid::new_v4();
+    let label_staging = Uuid::new_v4();
+    let repo_id = Uuid::new_v4();
+    let prod_repo_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState")
+           VALUES ($1, 1, $2, 'Investigating', 'inv', '#ff0000', 1, TRUE)"#,
+    )
+    .bind(inc_state_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', 'sev1', '#ff0000', 1)"#,
+    )
+    .bind(inc_sev_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    // Private incident owned ONLY by owner_id!
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
+             "currentIncidentStateId", "incidentSeverityId", "incidentNumber",
+             "incidentNumberWithPrefix", "isPrivate", "postmortemNote", "declaredAt")
+           VALUES ($1, 1, $2, 'Top Secret Security Outage', 'secret-inc', $3, $4, 42, 'INC-42',
+                   TRUE, 'Internal postmortem detail', now())"#,
+    )
+    .bind(inc_id)
+    .bind(project_id)
+    .bind(inc_state_id)
+    .bind(inc_sev_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentOwnerUser" ("_id", "version", "projectId", "incidentId", "userId")
+           VALUES ($1, 1, $2, $3, $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(inc_id)
+    .bind(owner_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentPostmortemActionItem"
+           ("_id", "version", "projectId", "incidentId", "title", "description", "status")
+           VALUES ($1, 1, $2, $3, 'Patch auth check', 'Reject invalid tokens', 'Open')"#,
+    )
+    .bind(item_id)
+    .bind(project_id)
+    .bind(inc_id)
+    .execute(&pool)
+    .await?;
+
+    for (lid, name, slug) in [
+        (label_staging, "Staging", "staging"),
+        (label_prod, "Production", "production"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+               VALUES ($1, 1, $2, $3, $4, '#000000')"#,
+        )
+        .bind(lid)
+        .bind(project_id)
+        .bind(name)
+        .bind(slug)
+        .execute(&pool)
+        .await?;
+    }
+    // Disconnected repo initially (no gitHubAppInstallationId / connection) + Production-labeled repo.
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository"
+           ("_id", "version", "projectId", "name", "slug", "repositoryHostedAt",
+            "organizationName", "repositoryName")
+           VALUES
+             ($1, 1, $2, 'Staging App', 'staging-app', 'GitHub', 'acme', 'staging-app'),
+             ($3, 1, $2, 'Prod App', 'prod-app', 'GitHub', 'acme', 'prod-app')"#,
+    )
+    .bind(repo_id)
+    .bind(project_id)
+    .bind(prod_repo_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "CodeRepositoryLabel" ("codeRepositoryId", "labelId") VALUES ($1, $2), ($3, $4)"#)
+        .bind(repo_id)
+        .bind(label_staging)
+        .bind(prod_repo_id)
+        .bind(label_prod)
+        .execute(&pool)
+        .await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new(SECRET));
+    resolver.add_project(ProjectAuthState {
+        project_id: project_id.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    // Staging-scoped owner_id: owns private incident, can read/edit Staging repos only.
+    let owner_jwt = sign_member_jwt(
+        &resolver,
+        project_id,
+        owner_id,
+        vec![
+            UserPermission::allow("ProjectUser"),
+            UserPermission::allow("ReadProjectIncident"),
+            UserPermission::allow("ReadIncidentPostmortemActionItem"),
+            UserPermission::allow("EditIncidentPostmortemActionItem"),
+            UserPermission::allow("ReadCodeRepository")
+                .with_labels([label_staging.to_string().as_str()]),
+            UserPermission::allow("EditCodeRepository")
+                .with_labels([label_staging.to_string().as_str()]),
+        ],
+        vec![team_id.to_string()],
+    )?;
+    // Non-owner has ReadIncident + EditIncidentPostmortemActionItem + EditCodeRepository,
+    // but does NOT own the private incident!
+    let other_jwt = sign_member_jwt(
+        &resolver,
+        project_id,
+        other_member_id,
+        vec![
+            UserPermission::allow("ProjectUser"),
+            UserPermission::allow("ProjectAdmin"),
+        ],
+        vec![team_id.to_string()],
+    )?;
+
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: SECRET.to_string(),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let ai_provider = Arc::new(LiveAiDraftProvider::new(
+        Arc::new(StubProjectLlm { pool: pool.clone() }),
+        pool.clone(),
+    ));
+    let state = IncidentsDomainState::new(
+        resolver,
+        Arc::new(PgIncidentsStore::new(pool.clone())),
+        Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None)),
+        ai_provider,
+        Arc::new(UnconfiguredTranscriptProvider),
+        Arc::new(RecordingNotificationDispatcher::default()),
+        SECRET.to_string(),
+        Arc::new(ManualClock::new(Utc::now())),
+        IncidentsSharedParts::in_process(),
+    );
+    state.set_record_service(service);
+    let app = build_router(state);
+
+    // 1. Non-owner cannot see / start code task on private incident (PrivateRecordWriteCheck / privacy).
+    let (st_non_owner, _) = send_router_json(
+        &app,
+        Method::POST,
+        "/incident-postmortem-action-item/start-code-task",
+        &other_jwt,
+        project_id,
+        Some(json!({
+            "kind": "PullRequest",
+            "actionItemId": item_id.to_string(),
+            "repositoryId": repo_id.to_string(),
+        })),
+    )
+    .await?;
+    assert!(
+        matches!(
+            st_non_owner,
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+        ),
+        "non-owner must be refused on private incident: {st_non_owner}"
+    );
+
+    // 2. Staging-scoped owner denied 404 on Production-labeled repository (`CodeTaskAccess`).
+    let (st_repo_rbac, repo_rbac_body) = send_router_json(
+        &app,
+        Method::POST,
+        "/incident-postmortem-action-item/start-code-task",
+        &owner_jwt,
+        project_id,
+        Some(json!({
+            "kind": "PullRequest",
+            "actionItemId": item_id.to_string(),
+            "repositoryId": prod_repo_id.to_string(),
+        })),
+    )
+    .await?;
+    assert_eq!(st_repo_rbac, StatusCode::NOT_FOUND, "{repo_rbac_body}");
+
+    // 3. Disconnected Staging repo -> CodeTaskGate refuses 400!
+    let (st_disc, disc_body) = send_router_json(
+        &app,
+        Method::POST,
+        "/incident-postmortem-action-item/start-code-task",
+        &owner_jwt,
+        project_id,
+        Some(json!({
+            "kind": "PullRequest",
+            "actionItemId": item_id.to_string(),
+            "repositoryId": repo_id.to_string(),
+        })),
+    )
+    .await?;
+    assert_eq!(st_disc, StatusCode::BAD_REQUEST, "{disc_body}");
+
+    // Connect repo via GitHub App installation, still missing LlmProvider -> CodeTaskGate refuses 400!
+    sqlx::query(
+        r#"UPDATE "CodeRepository" SET "gitHubAppInstallationId" = '123456' WHERE "_id" = $1"#,
+    )
+    .bind(repo_id)
+    .execute(&pool)
+    .await?;
+    let (st_no_llm, no_llm_body) = send_router_json(
+        &app,
+        Method::POST,
+        "/incident-postmortem-action-item/start-code-task",
+        &owner_jwt,
+        project_id,
+        Some(json!({
+            "kind": "PullRequest",
+            "actionItemId": item_id.to_string(),
+            "repositoryId": repo_id.to_string(),
+        })),
+    )
+    .await?;
+    assert_eq!(st_no_llm, StatusCode::BAD_REQUEST, "{no_llm_body}");
+    assert!(no_llm_body["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("LLM provider")));
+
+    // Add LlmProvider + online Project Runner -> Gate passes and creates a claimable CodeRequest!
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider"
+           ("_id", "version", "projectId", "name", "slug", "llmType", "modelName", "apiKey", "isDefault")
+           VALUES ($1, 1, $2, 'OpenAI', 'openai', 'OpenAI', 'gpt-4o', 'sk-test', TRUE)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let runner_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runner"
+           ("_id", "version", "projectId", "name", "slug", "key", "agentVersion", "lastAlive",
+            "connectionStatus", "isGlobalRunner", "isProjectDefault", "canRunCodeFixes",
+            "takesCodeFixes")
+           VALUES ($1, 1, $2, 'ci-runner', 'ci-runner', 'key-1', '18.8.0', now(), 'connected',
+                   FALSE, TRUE, TRUE, TRUE)"#,
+    )
+    .bind(runner_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let (st_ok, ok_body) = send_router_json(
+        &app,
+        Method::POST,
+        "/incident-postmortem-action-item/start-code-task",
+        &owner_jwt,
+        project_id,
+        Some(json!({
+            "kind": "PullRequest",
+            "actionItemId": item_id.to_string(),
+            "repositoryId": repo_id.to_string(),
+            "instructions": "Add unit tests",
+        })),
+    )
+    .await?;
+    assert_eq!(st_ok, StatusCode::OK, "{ok_body}");
+    let task_id: Uuid = ok_body["taskId"]
+        .as_str()
+        .ok_or("missing taskId")?
+        .parse()?;
+
+    let run_row = sqlx::query(
+        r#"SELECT "codeFixTaskType", "userId", "carriedIncidentIds", "taskNumber", "taskContext"
+           FROM "AIRun" WHERE "_id" = $1"#,
+    )
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        run_row
+            .try_get::<Option<String>, _>("codeFixTaskType")?
+            .as_deref(),
+        Some("CodeRequest")
+    );
+    assert_eq!(
+        run_row.try_get::<Option<Uuid>, _>("userId")?,
+        Some(owner_id)
+    );
+    assert_eq!(
+        run_row.try_get::<Option<Value>, _>("carriedIncidentIds")?,
+        Some(json!([inc_id.to_string()]))
+    );
+    assert_eq!(run_row.try_get::<Option<i32>, _>("taskNumber")?, Some(1));
+    let ctx: Value = run_row.try_get("taskContext")?;
+    let prompt_msg = ctx["request"]["message"]
+        .as_str()
+        .ok_or("missing request.message")?;
+    assert!(
+        !prompt_msg.contains("Top Secret Security Outage"),
+        "private incident title must be omitted from PR prompt: {prompt_msg}"
+    );
+    assert!(prompt_msg.contains("INC-42"));
+    assert!(prompt_msg.contains("The incident is private"));
+
+    // IncidentFeed entry was recorded!
+    let feed_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentFeed" WHERE "incidentId" = $1 AND "userId" = $2"#,
+    )
+    .bind(inc_id)
+    .bind(owner_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(feed_count, 1);
+
+    // Proof that a real Runner claims the queued CodeRequest AIRun via ou-ai!
+    let pipelines = PgAiPipelinesStore::new(pool.clone());
+    let claimed = pipelines
+        .claim_next_code_fix_run(&CodeFixClaimer {
+            kind: CodeWorkerKind::ProjectRunner,
+            worker_id: Some(runner_id.to_string()),
+            project_id: Some(project_id.to_string()),
+            claimable_task_types: vec!["CodeRequest".to_string()],
+            keeps_connection_repositories_off: false,
+            pushes_with_run_tokens: true,
+        })
+        .await?
+        .ok_or("Runner must be able to claim the queued CodeRequest AIRun")?;
+    assert_eq!(claimed.id, task_id.to_string());
+    Ok(())
+}
+
+/// Regression test for #16600 (`R3-T7-03`):
+/// - All custom routes in `incidents_api` enforce per-record label allow/block, `Owned` scope,
+///   and unpaid-subscription lockout through `PgService` (instead of table-only `TableAccess::is_held`).
+/// - `track-from-postmortem` writes through `PgService::create_with` so `createdByUserId` is stamped.
+#[tokio::test]
+async fn r3_t7_03_incidents_api_enforces_per_record_label_rbac_and_unpaid_lockout_pg() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    seed_project_and_users(
+        &pool,
+        project_id,
+        &[(user_id, "Staging Engineer", "staging@example.com")],
+        team_id,
+    )
+    .await?;
+
+    let label_staging = Uuid::new_v4();
+    let label_prod = Uuid::new_v4();
+    for (lid, name, slug) in [
+        (label_staging, "Staging", "staging"),
+        (label_prod, "Production", "production"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+               VALUES ($1, 1, $2, $3, $4, '#000000')"#,
+        )
+        .bind(lid)
+        .bind(project_id)
+        .bind(name)
+        .bind(slug)
+        .execute(&pool)
+        .await?;
+    }
+
+    let inc_state_id = Uuid::new_v4();
+    let inc_sev_id = Uuid::new_v4();
+    let alert_state_id = Uuid::new_v4();
+    let alert_sev_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState")
+           VALUES ($1, 1, $2, 'Investigating', 'inv', '#ff0000', 1, TRUE)"#,
+    )
+    .bind(inc_state_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', 'sev1', '#ff0000', 1)"#,
+    )
+    .bind(inc_sev_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState")
+           VALUES ($1, 1, $2, 'Triggered', '#ff0000', 1, TRUE)"#,
+    )
+    .bind(alert_state_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Crit', 'crit', '#ff0000', 1)"#,
+    )
+    .bind(alert_sev_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let inc_staging = Uuid::new_v4();
+    let inc_prod = Uuid::new_v4();
+    for (iid, title, slug, num, lid) in [
+        (
+            inc_staging,
+            "Staging DB blip",
+            "stg-inc",
+            1_i32,
+            label_staging,
+        ),
+        (
+            inc_prod,
+            "Production Payment Outage",
+            "prd-inc",
+            2_i32,
+            label_prod,
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
+                 "currentIncidentStateId", "incidentSeverityId", "incidentNumber",
+                 "incidentNumberWithPrefix", "postmortemNote", "declaredAt")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, '- [ ] Add pool guard', now())"#,
+        )
+        .bind(iid)
+        .bind(project_id)
+        .bind(title)
+        .bind(slug)
+        .bind(inc_state_id)
+        .bind(inc_sev_id)
+        .bind(num)
+        .bind(format!("INC-{num}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(r#"INSERT INTO "IncidentLabel" ("incidentId", "labelId") VALUES ($1, $2)"#)
+            .bind(iid)
+            .bind(lid)
+            .execute(&pool)
+            .await?;
+    }
+
+    let alert_prod = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title",
+             "currentAlertStateId", "alertSeverityId", "alertNumber", "alertNumberWithPrefix")
+           VALUES ($1, 1, $2, 'Prod CPU Alert', $3, $4, 1, 'ALT-1')"#,
+    )
+    .bind(alert_prod)
+    .bind(project_id)
+    .bind(alert_state_id)
+    .bind(alert_sev_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "AlertLabel" ("alertId", "labelId") VALUES ($1, $2)"#)
+        .bind(alert_prod)
+        .bind(label_prod)
+        .execute(&pool)
+        .await?;
+
+    let ep_prod = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentEpisode" ("_id", "version", "projectId", "title",
+             "currentIncidentStateId", "incidentSeverityId", "episodeNumber", "episodeNumberWithPrefix")
+           VALUES ($1, 1, $2, 'Prod Episode', $3, $4, 1, 'EP-1')"#,
+    )
+    .bind(ep_prod)
+    .bind(project_id)
+    .bind(inc_state_id)
+    .bind(inc_sev_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentEpisodeLabel" ("incidentEpisodeId", "labelId") VALUES ($1, $2)"#,
+    )
+    .bind(ep_prod)
+    .bind(label_prod)
+    .execute(&pool)
+    .await?;
+
+    let file_prod = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "File" ("_id", "version", "name", "fileType", "file", "slug", "isPublic")
+           VALUES ($1, 1, 'secret.txt', 'text/plain', E'\\x6869', 'secret-txt', FALSE)"#,
+    )
+    .bind(file_prod)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "IncidentPostmortemAttachmentFile" ("incidentId", "fileId") VALUES ($1, $2)"#)
+        .bind(inc_prod)
+        .bind(file_prod)
+        .execute(&pool)
+        .await?;
+
+    let pub_note_prod = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentPublicNote" ("_id", "version", "projectId", "incidentId", "note", "postedAt")
+           VALUES ($1, 1, $2, $3, 'Prod update', now())"#,
+    )
+    .bind(pub_note_prod)
+    .bind(project_id)
+    .bind(inc_prod)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "IncidentPublicNoteFile" ("incidentPublicNoteId", "fileId") VALUES ($1, $2)"#)
+        .bind(pub_note_prod)
+        .bind(file_prod)
+        .execute(&pool)
+        .await?;
+
+    let call_prod = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentVideoCall" ("_id", "version", "projectId", "incidentId",
+             "provider", "joinUrl", "title")
+           VALUES ($1, 1, $2, $3, 'Zoom', 'https://zoom.us/j/999', 'Prod Bridge')"#,
+    )
+    .bind(call_prod)
+    .bind(project_id)
+    .bind(inc_prod)
+    .execute(&pool)
+    .await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new(SECRET));
+    resolver.add_project(ProjectAuthState {
+        project_id: project_id.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let stg_lbl = label_staging.to_string();
+    let staging_jwt = sign_member_jwt(
+        &resolver,
+        project_id,
+        user_id,
+        vec![
+            UserPermission::allow("ProjectUser"),
+            UserPermission::allow("ReadProjectIncident").with_labels([stg_lbl.as_str()]),
+            UserPermission::allow("EditProjectIncident").with_labels([stg_lbl.as_str()]),
+            UserPermission::allow("ReadAlert").with_labels([stg_lbl.as_str()]),
+            UserPermission::allow("EditAlert").with_labels([stg_lbl.as_str()]),
+            UserPermission::allow("ReadIncidentEpisode").with_labels([stg_lbl.as_str()]),
+            UserPermission::allow("EditIncidentEpisode").with_labels([stg_lbl.as_str()]),
+            UserPermission::allow("ReadIncidentPublicNote"),
+            UserPermission::allow("CreateIncidentPublicNote"),
+            UserPermission::allow("CreateIncidentEpisodePublicNote"),
+            UserPermission::allow("CreateAlertInternalNote"),
+            UserPermission::allow("ReadIncidentVideoCall"),
+            UserPermission::allow("CreateIncidentVideoCall"),
+            UserPermission::allow("ReadIncidentPostmortemActionItem"),
+            UserPermission::allow("CreateIncidentPostmortemActionItem"),
+        ],
+        vec![team_id.to_string()],
+    )?;
+
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: SECRET.to_string(),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let state = IncidentsDomainState::new(
+        Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
+        Arc::new(PgIncidentsStore::new(pool.clone())),
+        Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None)),
+        Arc::new(LiveAiDraftProvider::new(
+            Arc::new(StubProjectLlm { pool: pool.clone() }),
+            pool.clone(),
+        )),
+        Arc::new(UnconfiguredTranscriptProvider),
+        Arc::new(RecordingNotificationDispatcher::default()),
+        SECRET.to_string(),
+        Arc::new(ManualClock::new(Utc::now())),
+        IncidentsSharedParts::in_process(),
+    );
+    state.set_record_service(service);
+    let app = build_router(state);
+
+    // 1. Every Production-labeled custom route MUST refuse the Staging-scoped caller!
+    let denied_routes: Vec<(Method, String, Option<Value>, StatusCode)> = vec![
+        (
+            Method::GET,
+            format!("/incident/postmortem/attachment/{project_id}/{inc_prod}/{file_prod}"),
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            Method::POST,
+            format!("/incident/generate-postmortem-from-ai/{inc_prod}"),
+            Some(json!({})),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            Method::POST,
+            format!("/incident/generate-note-from-ai/{inc_prod}"),
+            Some(json!({ "noteType": "internal" })),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            Method::POST,
+            "/incident/public-note-reach".to_string(),
+            Some(json!({ "eventId": inc_prod.to_string() })),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            Method::POST,
+            format!("/incident-episode/generate-postmortem-from-ai/{ep_prod}"),
+            Some(json!({})),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            Method::POST,
+            "/incident-episode/public-note-reach".to_string(),
+            Some(json!({ "eventId": ep_prod.to_string() })),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            Method::POST,
+            format!("/alert/generate-note-from-ai/{alert_prod}"),
+            Some(json!({})),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            Method::GET,
+            format!("/incident-public-note/attachment/{project_id}/{pub_note_prod}/{file_prod}"),
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            Method::POST,
+            "/incident-postmortem-action-item/track-from-postmortem".to_string(),
+            Some(json!({ "incidentId": inc_prod.to_string() })),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            Method::POST,
+            format!("/incident-video-call/{call_prod}/transcript"),
+            Some(json!({ "text": "Alice: secret prod discussion" })),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            Method::GET,
+            format!("/who-was-told/incident/{inc_prod}"),
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            Method::GET,
+            format!("/who-was-told/alert/{alert_prod}"),
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+    ];
+
+    for (method, path, payload, expected_status) in denied_routes {
+        let (st, body) =
+            send_router_json(&app, method, &path, &staging_jwt, project_id, payload).await?;
+        assert_eq!(
+            st, expected_status,
+            "{path} must deny Staging-scoped caller: {body}"
+        );
+    }
+
+    // 2. Authorized Staging incident succeeds on track-from-postmortem AND stamps createdByUserId via PgService!
+    let (st_track, track_body) = send_router_json(
+        &app,
+        Method::POST,
+        "/incident-postmortem-action-item/track-from-postmortem",
+        &staging_jwt,
+        project_id,
+        Some(json!({ "incidentId": inc_staging.to_string() })),
+    )
+    .await?;
+    assert_eq!(st_track, StatusCode::OK, "{track_body}");
+    assert_eq!(track_body["trackedCount"], json!(1));
+    let created_by: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "createdByUserId" FROM "IncidentPostmortemActionItem" WHERE "incidentId" = $1 LIMIT 1"#,
+    )
+    .bind(inc_staging)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(created_by, Some(user_id));
+
+    // 3. Unpaid-subscription lockout enforced (422 NotAuthorized) even on Staging incident!
+    resolver.add_project(ProjectAuthState {
+        project_id: project_id.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: true,
+        requires_sso: false,
+    });
+    let (st_unpaid, unpaid_body) = send_router_json(
+        &app,
+        Method::GET,
+        &format!("/who-was-told/incident/{inc_staging}"),
+        &staging_jwt,
+        project_id,
+        None,
+    )
+    .await?;
+    assert_eq!(st_unpaid, StatusCode::UNPROCESSABLE_ENTITY, "{unpaid_body}");
     Ok(())
 }

@@ -1210,8 +1210,9 @@ async fn label_owner_and_runbook_rules_execute_with_inheritance() -> TestResult 
     let runbook_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Runbook"
-           ("_id", "version", "projectId", "name", "slug", "isEnabled", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, 'Restart Payments', $3, TRUE, NOW(), NOW())"#,
+           ("_id", "version", "projectId", "name", "slug", "isEnabled", "steps", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Restart Payments', $3, TRUE,
+                   '[{"id":"s1","type":"Manual","title":"Restart"}]'::jsonb, NOW(), NOW())"#,
     )
     .bind(runbook_id)
     .bind(p.project_id)

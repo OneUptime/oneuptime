@@ -1007,10 +1007,15 @@ pub(super) async fn handle_webhook_get_refused() -> Response {
 }
 
 /// `POST /runbook/webhook/{runbookId}/{secretKey}` enforcing the exact 8-step security order:
+/// Exact `ProjectBlockedException` message (`ExceptionMessages.ProjectBlocked`).
+const PROJECT_BLOCKED_MESSAGE: &str =
+    "This project has been blocked. Please contact your administrator.";
+
+/// `POST /runbook/webhook/{runbookId}/{secretKey}` enforcing the exact 8-step security order:
 /// 1. IP rate-limit
 /// 2. Constant-time SHA-256 secret compare
 /// 3. `404` anti-oracle on missing runbook / bad UUID / missing or mismatched secret
-/// 4. `403` if webhook or runbook disabled
+/// 4. `403` if webhook or runbook disabled, or owning project is blocked
 /// 5. 64 KiB / JSON object / depth-32 / zero-NUL input validation
 /// 6. Per-runbook rate-limit
 /// 7. `RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS` concurrency cap
@@ -1061,7 +1066,8 @@ pub(super) async fn handle_webhook_post(
         );
     };
 
-    // Step 4: 403 if webhook or runbook is disabled (caller holds valid secret key).
+    // Step 4: 403 if webhook or runbook is disabled, or owning project is blocked
+    // (caller holds valid secret key — anti-oracle 404 already ran above).
     if !runbook.is_webhook_enabled {
         return json_error(
             StatusCode::FORBIDDEN,
@@ -1073,6 +1079,23 @@ pub(super) async fn handle_webhook_post(
             StatusCode::FORBIDDEN,
             "This runbook is turned off, so it was not started.",
         );
+    }
+    if let Some(store) = &state.pg_store {
+        let blocked: Option<bool> = match sqlx::query_scalar(
+            r#"SELECT COALESCE("isBlocked", FALSE)
+               FROM "Project"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(runbook.project_id)
+        .fetch_optional(store.pool())
+        .await
+        {
+            Ok(val) => val,
+            Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        };
+        if blocked == Some(true) {
+            return json_error(StatusCode::FORBIDDEN, PROJECT_BLOCKED_MESSAGE);
+        }
     }
 
     // Step 5: 64 KiB / JSON object / depth-32 / zero-NUL input validation.

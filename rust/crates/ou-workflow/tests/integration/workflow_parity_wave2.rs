@@ -1170,7 +1170,12 @@ async fn live_integration_backend_executes_paging_ai_verify_files_and_external_t
         "Runbook",
         &project_id,
         &runbook_id,
-        json_map(json!({ "_id": runbook_id, "projectId": project_id, "isEnabled": true })),
+        json_map(json!({
+            "_id": runbook_id,
+            "projectId": project_id,
+            "isEnabled": true,
+            "steps": [{ "id": "s1", "type": "HttpRequest", "title": "Ping", "order": 1 }]
+        })),
         false,
     );
     let png_b64 = base64::engine::general_purpose::STANDARD

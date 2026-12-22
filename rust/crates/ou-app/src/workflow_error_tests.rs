@@ -312,11 +312,13 @@ async fn workflow_backends_surface_errors_on_dead_pool_and_nonzero_health_metric
             .await?;
         assert!(!empty_pol.succeeded);
 
-        // Enabled runbook without ou_jobs schema -> RunbookExecution created, queue enqueue fails cleanly!
+        // Enabled runbook with steps but without ou_jobs schema -> RunbookExecution created,
+        // queue enqueue fails cleanly and marks the execution Failed (#16599)!
         let rb_id = Uuid::new_v4();
         sqlx::query(
-            r#"INSERT INTO "Runbook" ("_id", "version", "projectId", "name", "slug", "isEnabled")
-               VALUES ($1, 1, $2, 'NoQ', 'no-q', true)"#,
+            r#"INSERT INTO "Runbook" ("_id", "version", "projectId", "name", "slug", "isEnabled", "steps")
+               VALUES ($1, 1, $2, 'NoQ', 'no-q', true,
+                       '[{"id":"s1","type":"Manual","title":"Check"}]'::jsonb)"#,
         )
         .bind(rb_id)
         .bind(live_proj)
@@ -334,6 +336,13 @@ async fn workflow_backends_surface_errors_on_dead_pool_and_nonzero_health_metric
             })
             .await;
         assert!(matches!(q_err, Err(WorkflowError::ServiceUnavailable(_))));
+        let failed_status: String = sqlx::query_scalar(
+            r#"SELECT "status" FROM "RunbookExecution" WHERE "runbookId" = $1 LIMIT 1"#,
+        )
+        .bind(rb_id)
+        .fetch_one(&live_pool)
+        .await?;
+        assert_eq!(failed_status, "Failed");
 
         // Refusing RunbookExecution insert exercises create error mapping!
         sqlx::query(r#"ALTER TABLE "RunbookExecution" RENAME TO "RunbookExecution_tmp_wf""#)

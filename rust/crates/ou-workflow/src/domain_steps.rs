@@ -996,6 +996,131 @@ pub async fn run_runbook_step(
     }
 }
 
+const RUNBOOK_LOST_QUEUE_MINUTES: i64 = 5;
+
+fn snapshot_runbook_step_executions(steps: Option<&Value>) -> Option<Value> {
+    let Value::Array(items) = steps? else {
+        return None;
+    };
+    if items.is_empty() {
+        return None;
+    }
+    let step_order = |step: &Value, index: usize| -> i64 {
+        step.get("order")
+            .and_then(|v| {
+                v.as_i64()
+                    .or_else(|| v.as_f64().map(|f| f as i64))
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+            })
+            .unwrap_or(i64::try_from(index).unwrap_or(0))
+    };
+    let is_manual = |step: &Value| -> bool {
+        step.get("type")
+            .or_else(|| step.get("stepType"))
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.eq_ignore_ascii_case("Manual"))
+    };
+
+    let mut run_order: Vec<usize> = (0..items.len()).collect();
+    run_order.sort_by(|&a, &b| {
+        step_order(&items[a], a)
+            .cmp(&step_order(&items[b], b))
+            .then_with(|| a.cmp(&b))
+    });
+
+    let mut approved_before = std::collections::HashSet::new();
+    let mut approved_after_last = false;
+    for (pos, &idx) in run_order.iter().enumerate() {
+        let has_post = items[idx]
+            .get("requireApproval")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            && !is_manual(&items[idx]);
+        if !has_post {
+            continue;
+        }
+        if let Some(&next_idx) = run_order.get(pos + 1) {
+            if !is_manual(&items[next_idx]) {
+                approved_before.insert(next_idx);
+            }
+        } else {
+            approved_after_last = true;
+        }
+    }
+
+    let mut normalized: Vec<Value> =
+        Vec::with_capacity(items.len() + usize::from(approved_after_last));
+    for &idx in &run_order {
+        let mut step = items[idx].clone();
+        if let Some(obj) = step.as_object_mut() {
+            obj.remove("requireApproval");
+            if approved_before.contains(&idx) {
+                obj.insert(
+                    "requireApprovalBeforeRunning".to_string(),
+                    Value::Bool(true),
+                );
+            }
+        }
+        normalized.push(step);
+    }
+
+    if approved_after_last {
+        if let Some(&last_idx) = run_order.last() {
+            let taken: std::collections::HashSet<String> = items
+                .iter()
+                .filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_string))
+                .collect();
+            let base_id = items[last_idx]
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| format!("{s}-approval"))
+                .unwrap_or_else(|| "approval-after-last-step".to_string());
+            let mut id = base_id.clone();
+            let mut suffix = 2u32;
+            while taken.contains(&id) {
+                id = format!("{base_id}-{suffix}");
+                suffix += 1;
+            }
+            let highest = items
+                .iter()
+                .enumerate()
+                .map(|(i, s)| step_order(s, i))
+                .max()
+                .unwrap_or(-1);
+            let next_order = (highest + 1).max(i64::try_from(items.len()).unwrap_or(0));
+            normalized.push(json!({
+                "id": id,
+                "title": "Approve the result",
+                "type": "Manual",
+                "description": "Review the previous step's result before finishing this run.",
+                "order": next_order,
+                "requireApprovalBeforeRunning": false,
+            }));
+        }
+    }
+
+    Some(Value::Array(
+        normalized
+            .into_iter()
+            .map(|step| {
+                json!({
+                    "step": step,
+                    "status": "Pending",
+                    "runnerJobId": Value::Null,
+                    "output": Value::Null,
+                    "errorMessage": Value::Null,
+                    "exitCode": Value::Null,
+                    "note": Value::Null,
+                    "startedAt": Value::Null,
+                    "completedAt": Value::Null,
+                })
+            })
+            .collect(),
+    ))
+}
+
 async fn start_runbook_with_model_store(
     req: RunbookStartRequest,
     ctx: &ComponentRunContext<'_>,
@@ -1022,11 +1147,38 @@ async fn start_runbook_with_model_store(
             error: Some(format!("Runbook {} is disabled.", req.runbook_id)),
         });
     }
+    let Some(step_executions) = snapshot_runbook_step_executions(runbook.get("steps")) else {
+        return Ok(RunbookStartResult {
+            started: false,
+            execution_id: String::new(),
+            status: String::new(),
+            error: Some(format!("Runbook {} has no steps to run.", req.runbook_id)),
+        });
+    };
+    let name_snapshot: String = runbook
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(100).collect())
+        .unwrap_or_else(|| "Runbook".to_string());
 
     let mut data = Map::new();
     data.insert("projectId".to_string(), Value::String(req.project_id));
     data.insert("runbookId".to_string(), Value::String(req.runbook_id));
+    data.insert(
+        "runbookNameSnapshot".to_string(),
+        Value::String(name_snapshot),
+    );
     data.insert("status".to_string(), Value::String("Scheduled".to_string()));
+    data.insert("stepExecutions".to_string(), step_executions);
+    data.insert(
+        "stuckAfter".to_string(),
+        Value::String(
+            (ctx.now + chrono::Duration::minutes(RUNBOOK_LOST_QUEUE_MINUTES)).to_rfc3339(),
+        ),
+    );
+    data.insert("requeueCount".to_string(), json!(0));
     data.insert(
         "triggerType".to_string(),
         Value::String("Workflow".to_string()),
@@ -1037,6 +1189,8 @@ async fn start_runbook_with_model_store(
     );
     if let Some(inputs) = req.inputs {
         data.insert("inputs".to_string(), Value::Object(inputs));
+    } else {
+        data.insert("inputs".to_string(), json!({}));
     }
     if let Some(iid) = req.incident_id {
         data.insert("incidentId".to_string(), Value::String(iid));
@@ -1479,7 +1633,9 @@ fn validate_basic_json_schema(value: &Value, schema: &Value) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::BaseModelStore;
     use crate::test_step_context::StepHarness;
+    use std::sync::Arc;
 
     #[derive(Debug)]
     struct MockAi;
@@ -1577,11 +1733,30 @@ mod tests {
     async fn runbook_run_queues_execution_on_out_port() {
         let mut harness = StepHarness::new();
         let rb_id = Uuid::new_v4().to_string();
+        let empty_rb_id = Uuid::new_v4().to_string();
         harness.models.seed_record(
             "Runbook",
             "proj-1",
             &rb_id,
-            json!({ "_id": rb_id, "projectId": "proj-1", "isEnabled": true })
+            json!({
+                "_id": rb_id,
+                "projectId": "proj-1",
+                "name": "Restart API",
+                "isEnabled": true,
+                "steps": [
+                    { "id": "s1", "type": "Manual", "title": "Confirm restart", "order": 1 }
+                ]
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            false,
+        );
+        harness.models.seed_record(
+            "Runbook",
+            "proj-1",
+            &empty_rb_id,
+            json!({ "_id": empty_rb_id, "projectId": "proj-1", "isEnabled": true, "steps": [] })
                 .as_object()
                 .cloned()
                 .unwrap_or_default(),
@@ -1599,6 +1774,42 @@ mod tests {
             .unwrap_or_else(|e| ComponentRunOutcome::ok("err", json!({ "e": e.to_string() })));
         assert_eq!(out.execute_port, "out");
         assert_eq!(out.return_values["status"], json!("Scheduled"));
+
+        let exec_id = out.return_values["runbookExecutionId"]
+            .as_str()
+            .unwrap_or_default();
+        let models = Arc::clone(&harness.models);
+        let exec_rows = models
+            .find_many(
+                "RunbookExecution",
+                harness.context().principal,
+                &json!({ "_id": exec_id })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                1,
+            )
+            .await
+            .unwrap_or_default();
+        let exec = exec_rows.first();
+        assert!(exec
+            .as_ref()
+            .and_then(|r| r.get("stepExecutions"))
+            .and_then(Value::as_array)
+            .is_some_and(|steps| steps.len() == 1 && steps[0]["status"] == json!("Pending")));
+        assert_eq!(
+            exec.as_ref().and_then(|r| r.get("requeueCount")),
+            Some(&json!(0))
+        );
+
+        let empty_args = json!({ "runbookId": empty_rb_id })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let empty_out = run_runbook_step(&empty_args, None, &mut harness.context())
+            .await
+            .unwrap_or_else(|e| ComponentRunOutcome::ok("err", json!({ "e": e.to_string() })));
+        assert_eq!(empty_out.execute_port, "error");
     }
 
     #[tokio::test]

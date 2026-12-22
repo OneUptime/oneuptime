@@ -532,6 +532,57 @@ async fn pg_runbook_server_state_full_lifecycle_with_auth_valkey_and_worker_runt
     assert_eq!(s2, StatusCode::OK);
     assert_eq!(s3, StatusCode::TOO_MANY_REQUESTS);
 
+    // 5b. Blocked project refuses valid webhook triggers with 403 ProjectBlockedException and
+    //     creates zero RunbookExecution rows, while keeping 404 anti-oracle for wrong secrets (#16607).
+    let count_before_block: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint FROM "RunbookExecution" WHERE "runbookId" = $1"#,
+    )
+    .bind(runbook_id)
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(r#"UPDATE "Project" SET "isBlocked" = TRUE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let fresh_ip_hdr = [("x-forwarded-for", "198.51.100.99")];
+    let (blocked_status, blocked_body) = send_json(
+        &router,
+        Method::POST,
+        &webhook_path,
+        &fresh_ip_hdr,
+        json!({}),
+    )
+    .await?;
+    assert_eq!(blocked_status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        blocked_body["message"].as_str(),
+        Some("This project has been blocked. Please contact your administrator.")
+    );
+    let wrong_secret_path = format!(
+        "/runbook/webhook/{runbook_id}/{}",
+        "0".repeat(webhook_secret.len())
+    );
+    let (bad_key_status, _) = send_json(
+        &router,
+        Method::POST,
+        &wrong_secret_path,
+        &fresh_ip_hdr,
+        json!({}),
+    )
+    .await?;
+    assert_eq!(bad_key_status, StatusCode::NOT_FOUND);
+    let count_after_block: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint FROM "RunbookExecution" WHERE "runbookId" = $1"#,
+    )
+    .bind(runbook_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(count_before_block, count_after_block);
+    sqlx::query(r#"UPDATE "Project" SET "isBlocked" = FALSE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
     // 6. Kubernetes AI Agent registration via TelemetryIngestionKey in PG -> persists hashed key in PG.
     let (status, k8s_reg) = send_json(
         &router,

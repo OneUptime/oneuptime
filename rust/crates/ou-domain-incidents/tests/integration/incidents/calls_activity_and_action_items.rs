@@ -67,7 +67,11 @@ async fn video_call_work_takes_the_permission_to_start_calls() -> TestResult {
 
     let caller = w.sign_in(
         MEMBER,
-        &["CreateIncidentVideoCall", "ReadIncidentVideoCall"],
+        &[
+            "ReadProjectIncident",
+            "CreateIncidentVideoCall",
+            "ReadIncidentVideoCall",
+        ],
     )?;
     let answer = w
         .post(
@@ -104,7 +108,7 @@ async fn accepting_a_call_root_cause_takes_the_permission_to_update_incidents() 
         .upsert_video_call(suggesting_call(CALL_1, INC_1))
         .await?;
     let uri = format!("/incident-video-call/{CALL_1}/root-cause-suggestion");
-    let call_reader = w.sign_in(LIMITED, &["ReadIncidentVideoCall"])?;
+    let call_reader = w.sign_in(LIMITED, &["ReadProjectIncident", "ReadIncidentVideoCall"])?;
 
     let answer = w
         .post(
@@ -578,9 +582,42 @@ async fn starting_an_action_item_code_task_follows_node() -> TestResult {
     }
     assert_refused(&w.post(uri, &viewer, ask(ACTION_1)).await?, StatusCode::UNPROCESSABLE_ENTITY, "Asking OneUptime AI to write an action item's pull request takes permission to edit the action item. Ask a Project Admin for the Edit Postmortem Action Item permission.");
 
+    if let Some(pool) = w.store.pg_pool() {
+        sqlx::query(
+            r#"INSERT INTO "CodeRepository"
+               ("_id", "version", "projectId", "name", "slug", "repositoryHostedAt",
+                "organizationName", "repositoryName", "gitHubAppInstallationId")
+               VALUES ($1::uuid, 1, $2::uuid, 'Backend', 'backend-test', 'GitHub', 'acme', 'backend', '99999')"#,
+        )
+        .bind(REPO_1)
+        .bind(PROJ)
+        .execute(pool)
+        .await?;
+    }
+
+    // Without EditCodeRepository, asking AI to work in the repository is refused (#16598).
+    let no_repo_edit = w.sign_in(
+        MEMBER,
+        &[
+            "IncidentViewer",
+            "EditIncidentPostmortemActionItem",
+            "ReadCodeRepository",
+        ],
+    )?;
+    assert_refused(
+        &w.post(uri, &no_repo_edit, ask(ACTION_1)).await?,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        ou_ai::code_task::CODE_TASK_ASK_REFUSED_MESSAGE,
+    );
+
     let editor = w.sign_in(
         MEMBER,
-        &["IncidentViewer", "EditIncidentPostmortemActionItem"],
+        &[
+            "IncidentViewer",
+            "EditIncidentPostmortemActionItem",
+            "ReadCodeRepository",
+            "EditCodeRepository",
+        ],
     )?;
     let too_long = json!({ "kind": "Test", "actionItemId": ACTION_1, "repositoryId": REPO_1, "instructions": format!("  {}  ", "a".repeat(3001)) });
     let answer = w.post(uri, &editor, too_long).await?;

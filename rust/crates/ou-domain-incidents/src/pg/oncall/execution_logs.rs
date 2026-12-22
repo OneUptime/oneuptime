@@ -719,19 +719,30 @@ impl PgOnCallStore {
 
     pub(super) async fn resolve_user_display_names_impl(
         &self,
-        _project_id: &str,
+        project_id: &str,
         user_ids: &[String],
     ) -> Result<HashMap<String, String>, DomainError> {
+        let Some(project_uuid) = uuid_of(project_id) else {
+            return Ok(HashMap::new());
+        };
         let uuids: Vec<Uuid> = user_ids.iter().filter_map(|s| uuid_of(s)).collect();
         if uuids.is_empty() {
             return Ok(HashMap::new());
         }
         let rows: Vec<(Uuid, String)> = sqlx::query_as(
-            r#"SELECT "_id", COALESCE(NULLIF(btrim("name"), ''), NULLIF(btrim("email"), ''), '')
-               FROM "User"
-               WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+            r#"SELECT DISTINCT u."_id",
+                      COALESCE(NULLIF(btrim(u."name"), ''), NULLIF(btrim(u."email"), ''), '')
+               FROM "User" u
+               INNER JOIN "TeamMember" tm
+                 ON tm."userId" = u."_id"
+                AND tm."projectId" = $2
+                AND tm."hasAcceptedInvitation" = TRUE
+                AND tm."deletedAt" IS NULL
+               WHERE u."_id" = ANY($1)
+                 AND u."deletedAt" IS NULL"#,
         )
         .bind(&uuids)
+        .bind(project_uuid)
         .fetch_all(&self.pool)
         .await
         .map_err(failed)?;
@@ -744,20 +755,30 @@ impl PgOnCallStore {
 
     pub(super) async fn resolve_user_profiles_impl(
         &self,
-        _project_id: &str,
+        project_id: &str,
         user_ids: &[String],
     ) -> Result<HashMap<String, UserProfileSummary>, DomainError> {
+        let Some(project_uuid) = uuid_of(project_id) else {
+            return Ok(HashMap::new());
+        };
         let uuids: Vec<Uuid> = user_ids.iter().filter_map(|s| uuid_of(s)).collect();
         if uuids.is_empty() {
             return Ok(HashMap::new());
         }
         type UserProfileQueryRow = (Uuid, Option<String>, Option<String>, Option<Uuid>);
         let rows: Vec<UserProfileQueryRow> = sqlx::query_as(
-            r#"SELECT "_id", "name", "email", "profilePictureId"
-               FROM "User"
-               WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+            r#"SELECT DISTINCT u."_id", u."name", u."email", u."profilePictureId"
+               FROM "User" u
+               INNER JOIN "TeamMember" tm
+                 ON tm."userId" = u."_id"
+                AND tm."projectId" = $2
+                AND tm."hasAcceptedInvitation" = TRUE
+                AND tm."deletedAt" IS NULL
+               WHERE u."_id" = ANY($1)
+                 AND u."deletedAt" IS NULL"#,
         )
         .bind(&uuids)
+        .bind(project_uuid)
         .fetch_all(&self.pool)
         .await
         .map_err(failed)?;

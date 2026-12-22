@@ -38,7 +38,7 @@ pub(super) async fn generate_episode_postmortem_from_ai(
         ));
     }
 
-    // `findOneById` with the caller's props.
+    // `findOneById` with the caller's props (table permission + label/Owned/unpaid per-record RBAC).
     INCIDENT_EPISODE_READ.assert_held(&props, &project_id, "read")?;
     let episode = state
         .incidents_store
@@ -46,6 +46,15 @@ pub(super) async fn generate_episode_postmortem_from_ai(
         .await?
         .filter(|e| e.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Episode not found".to_string()))?;
+    assert_record_readable_via_pg(
+        &state,
+        &props,
+        &project_id,
+        "IncidentEpisode",
+        &episode_id,
+        || DomainError::NotFound("Episode not found".to_string()),
+    )
+    .await?;
     // A private episode the caller may not see is not found (`IncidentEpisodePrivacyFilter`).
     let teams = caller_teams(&state, &props, &project_id).await;
     if !can_access_related_record(&episode.privacy, &project_id, &props, &teams) {
@@ -98,6 +107,15 @@ pub(super) async fn get_episode_public_note_reach(
         .await?
         .filter(|e| e.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Episode not found.".to_string()))?;
+    assert_record_readable_via_pg(
+        &state,
+        &props,
+        &project_id,
+        "IncidentEpisode",
+        &episode_id,
+        || DomainError::NotFound("Episode not found.".to_string()),
+    )
+    .await?;
     let teams = caller_teams(&state, &props, &project_id).await;
     if !can_access_related_record(&episode.privacy, &project_id, &props, &teams) {
         return Err(DomainError::NotFound("Episode not found.".to_string()));
@@ -292,8 +310,16 @@ pub(super) async fn add_records_to_episode(
         .create_access
         .assert_held(&props, &project_id, "create")?;
 
-    // The episode is read with the caller's props: a private one they may not see is not
-    // there for them (`IncidentEpisodePrivacyFilter`).
+    // The episode is read with the caller's props: a private or label-excluded one they may not
+    // see is not there for them (`IncidentEpisodePrivacyFilter` + per-record RBAC).
+    let episode_table_name = match kind {
+        EpisodeKind::Incident => "IncidentEpisode",
+        EpisodeKind::Alert => "AlertEpisode",
+    };
+    let record_table_name = match kind {
+        EpisodeKind::Incident => "Incident",
+        EpisodeKind::Alert => "Alert",
+    };
     let teams = caller_teams(&state, &props, &project_id).await;
     let episode = state
         .incidents_store
@@ -309,6 +335,37 @@ pub(super) async fn add_records_to_episode(
                 members.plural
             ))
         })?;
+    match assert_record_readable_via_pg(
+        &state,
+        &props,
+        &project_id,
+        episode_table_name,
+        &episode_id,
+        || {
+            DomainError::BadData(format!(
+                "The episode to add the {} to does not exist in this project, or you do not have access to it.",
+                members.plural
+            ))
+        },
+    )
+    .await
+    {
+        Ok(()) => {}
+        Err(DomainError::NotAuthorized(msg)) if msg == SUBSCRIPTION_UNPAID_MESSAGE => {
+            return Err(DomainError::NotAuthorized(msg));
+        }
+        Err(
+            DomainError::NotAuthorized(_)
+            | DomainError::NotFound(_)
+            | DomainError::BadData(_),
+        ) => {
+            return Err(DomainError::BadData(format!(
+                "The episode to add the {} to does not exist in this project, or you do not have access to it.",
+                members.plural
+            )));
+        }
+        Err(other) => return Err(other),
+    }
 
     let is_incident = kind == EpisodeKind::Incident;
     let (member_table_name, ep_col, rec_col, ep_privacy_kind, rec_privacy_kind) = if is_incident {
@@ -406,6 +463,28 @@ pub(super) async fn add_records_to_episode(
             not_added.push(json!({ "id": rec_id, "reason": members.not_found_reason }));
             continue;
         };
+        match assert_record_readable_via_pg(
+            &state,
+            &props,
+            &project_id,
+            record_table_name,
+            &rec_id,
+            || DomainError::NotFound(members.not_found_reason.to_string()),
+        )
+        .await
+        {
+            Ok(()) => {}
+            Err(DomainError::NotAuthorized(msg)) if msg == SUBSCRIPTION_UNPAID_MESSAGE => {
+                return Err(DomainError::NotAuthorized(msg));
+            }
+            Err(
+                DomainError::NotAuthorized(_) | DomainError::NotFound(_) | DomainError::BadData(_),
+            ) => {
+                not_added.push(json!({ "id": rec_id, "reason": members.not_found_reason }));
+                continue;
+            }
+            Err(other) => return Err(other),
+        }
         if existing_set.contains(&rec_id) {
             already_in_episode.push(rec_id);
             continue;
@@ -421,71 +500,30 @@ pub(super) async fn add_records_to_episode(
         membership?;
 
         if let (Some(service), Some(m_table)) = (record_service.as_deref(), member_table) {
-            if !props.is_root && rec_privacy.is_private {
-                if let Ok(rec_uuid) = Uuid::parse_str(&rec_id) {
-                    let reached = service
-                        .private_record_reached(
-                            m_table,
-                            DatabaseRequestType::Create,
-                            rec_uuid,
-                            rec_privacy_kind,
-                            &props,
-                        )
-                        .await
-                        .map_err(|e| DomainError::Internal(e.to_string()))?;
-                    if !reached {
-                        not_added.push(json!({ "id": rec_id, "reason": private_record_reason }));
-                        continue;
-                    }
-                }
-            }
-
-            let mut row = PgRow::new();
-            row.insert("projectId".to_string(), Value::String(project_id.clone()));
-            row.insert(ep_col.to_string(), Value::String(episode_id.clone()));
-            row.insert(rec_col.to_string(), Value::String(rec_id.clone()));
-            row.insert(
-                "addedBy".to_string(),
-                Value::String(added_by_str.to_string()),
-            );
-            row.insert("addedAt".to_string(), Value::String(now.to_rfc3339()));
-            if let Some(uid) = &props.user_id {
-                row.insert("addedByUserId".to_string(), Value::String(uid.clone()));
-                row.insert("createdByUserId".to_string(), Value::String(uid.clone()));
-            }
-
-            if !props.is_root {
-                if let Err(err) = service
-                    .check_create_scope_of(m_table, &row, &props, None)
-                    .await
-                {
-                    not_added.push(json!({ "id": rec_id, "reason": err.to_string() }));
-                    continue;
-                }
-            }
-
-            let mut create_by = CreateBy::new(row, actor_root_props(&project_id, &props));
-            create_by
-                .misc_data_props
-                .insert(EPISODE_MEMBERS_ADDED_TOGETHER.to_string(), json!(true));
-            match service.create_with(m_table, create_by).await {
-                Ok(_) => added.push(rec_id),
-                Err(DbError::BadData(msg)) if msg.contains("already a member of this episode") => {
-                    already_in_episode.push(rec_id);
-                }
-                Err(DbError::BadData(msg)) if msg.contains("already in another episode") => {
-                    not_added
-                        .push(json!({ "id": rec_id, "reason": members.in_another_episode_reason }));
-                }
-                Err(err) => {
-                    tracing::error!(
-                        project_id = %project_id,
-                        episode_id = %episode_id,
-                        record_id = %rec_id,
-                        error = %err,
-                        "Could not add record to episode via PgService"
-                    );
-                    not_added.push(json!({ "id": rec_id, "reason": err.to_string() }));
+            match insert_episode_member_via_pg(
+                service,
+                m_table,
+                PgEpisodeMemberInsert {
+                    project_id: &project_id,
+                    episode_id: &episode_id,
+                    rec_id: &rec_id,
+                    ep_col,
+                    rec_col,
+                    added_by_str,
+                    now,
+                    is_private: rec_privacy.is_private,
+                    rec_privacy_kind,
+                    private_record_reason: &private_record_reason,
+                    in_another_episode_reason: members.in_another_episode_reason,
+                },
+                &props,
+            )
+            .await?
+            {
+                EpisodeMemberInsertOutcome::Added => added.push(rec_id),
+                EpisodeMemberInsertOutcome::AlreadyInEpisode => already_in_episode.push(rec_id),
+                EpisodeMemberInsertOutcome::NotAdded(reason) => {
+                    not_added.push(json!({ "id": rec_id, "reason": reason }));
                 }
             }
         } else {
@@ -527,6 +565,109 @@ pub(super) async fn add_records_to_episode(
         "alreadyInEpisode": already_in_episode,
         "notAdded": not_added,
     })))
+}
+
+struct PgEpisodeMemberInsert<'a> {
+    project_id: &'a str,
+    episode_id: &'a str,
+    rec_id: &'a str,
+    ep_col: &'a str,
+    rec_col: &'a str,
+    added_by_str: &'a str,
+    now: DateTime<Utc>,
+    is_private: bool,
+    rec_privacy_kind: ou_db_pg::record_privacy::PrivateRecordKind,
+    private_record_reason: &'a str,
+    in_another_episode_reason: &'a str,
+}
+
+enum EpisodeMemberInsertOutcome {
+    Added,
+    AlreadyInEpisode,
+    NotAdded(String),
+}
+
+async fn insert_episode_member_via_pg(
+    service: &ou_db_pg::PgService,
+    m_table: &'static ou_schema_ir::PgTableDescriptor,
+    input: PgEpisodeMemberInsert<'_>,
+    props: &InteractionProps,
+) -> Result<EpisodeMemberInsertOutcome, DomainError> {
+    if !props.is_root && input.is_private {
+        if let Ok(rec_uuid) = Uuid::parse_str(input.rec_id) {
+            let reached = service
+                .private_record_reached(
+                    m_table,
+                    DatabaseRequestType::Create,
+                    rec_uuid,
+                    input.rec_privacy_kind,
+                    props,
+                )
+                .await
+                .map_err(|e| DomainError::Internal(e.to_string()))?;
+            if !reached {
+                return Ok(EpisodeMemberInsertOutcome::NotAdded(
+                    input.private_record_reason.to_string(),
+                ));
+            }
+        }
+    }
+
+    let mut row = PgRow::new();
+    row.insert(
+        "projectId".to_string(),
+        Value::String(input.project_id.to_string()),
+    );
+    row.insert(
+        input.ep_col.to_string(),
+        Value::String(input.episode_id.to_string()),
+    );
+    row.insert(
+        input.rec_col.to_string(),
+        Value::String(input.rec_id.to_string()),
+    );
+    row.insert(
+        "addedBy".to_string(),
+        Value::String(input.added_by_str.to_string()),
+    );
+    row.insert("addedAt".to_string(), Value::String(input.now.to_rfc3339()));
+    if let Some(uid) = &props.user_id {
+        row.insert("addedByUserId".to_string(), Value::String(uid.clone()));
+        row.insert("createdByUserId".to_string(), Value::String(uid.clone()));
+    }
+
+    if !props.is_root {
+        if let Err(err) = service
+            .check_create_scope_of(m_table, &row, props, None)
+            .await
+        {
+            return Ok(EpisodeMemberInsertOutcome::NotAdded(err.to_string()));
+        }
+    }
+
+    let mut create_by = CreateBy::new(row, actor_root_props(input.project_id, props));
+    create_by
+        .misc_data_props
+        .insert(EPISODE_MEMBERS_ADDED_TOGETHER.to_string(), json!(true));
+    match service.create_with(m_table, create_by).await {
+        Ok(_) => Ok(EpisodeMemberInsertOutcome::Added),
+        Err(DbError::BadData(msg)) if msg.contains("already a member of this episode") => {
+            Ok(EpisodeMemberInsertOutcome::AlreadyInEpisode)
+        }
+        Err(DbError::BadData(msg)) if msg.contains("already in another episode") => Ok(
+            EpisodeMemberInsertOutcome::NotAdded(input.in_another_episode_reason.to_string()),
+        ),
+        Err(err) => {
+            tracing::error!(
+                project_id = %input.project_id,
+                episode_id = %input.episode_id,
+                record_id = %input.rec_id,
+                error = %err,
+                "Could not add record to episode via PgService"
+            );
+            Ok(EpisodeMemberInsertOutcome::NotAdded(err.to_string()))
+        }
+    }
 }
 
 struct EpisodeMemberBatch<'a> {
@@ -710,7 +851,7 @@ pub(super) async fn generate_alert_note_from_ai(
         ));
     }
 
-    // `findOneById` with the caller's props.
+    // `findOneById` with the caller's props (table permission + label/Owned/unpaid per-record RBAC).
     ALERT_READ.assert_held(&props, &project_id, "read")?;
     let alert = state
         .incidents_store
@@ -718,6 +859,10 @@ pub(super) async fn generate_alert_note_from_ai(
         .await?
         .filter(|a| a.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Alert not found".to_string()))?;
+    assert_record_readable_via_pg(&state, &props, &project_id, "Alert", &alert_id, || {
+        DomainError::NotFound("Alert not found".to_string())
+    })
+    .await?;
 
     let teams = caller_teams(&state, &props, &project_id).await;
     if !can_access_related_record(&alert.privacy, &project_id, &props, &teams) {
@@ -878,6 +1023,23 @@ pub(super) async fn get_note_attachment_common(
         .await?
         .filter(|n| n.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Attachment not found".to_string()))?;
+
+    let note_table_name = match note_kind {
+        NoteKind::IncidentPublicNote => "IncidentPublicNote",
+        NoteKind::IncidentInternalNote => "IncidentInternalNote",
+        NoteKind::IncidentEpisodePublicNote => "IncidentEpisodePublicNote",
+        NoteKind::AlertInternalNote => "AlertInternalNote",
+        NoteKind::ScheduledMaintenancePublicNote => "ScheduledMaintenancePublicNote",
+    };
+    assert_record_readable_via_pg(
+        &state,
+        &props,
+        &project_id,
+        note_table_name,
+        &note_id,
+        || DomainError::NotFound("Attachment not found".to_string()),
+    )
+    .await?;
 
     // The note is read as its service reads it (`applyIncidentRelatedRecordPrivacyFilter`,
     // `applyAlertRelatedRecordPrivacyFilter`, `applyIncidentEpisodeRelatedRecordPrivacyFilter`):

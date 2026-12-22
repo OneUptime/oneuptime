@@ -29,6 +29,15 @@ pub(super) async fn who_was_told_incident(
         .await?
         .filter(|i| i.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Incident not found.".to_string()))?;
+    assert_record_readable_via_pg(
+        &state,
+        &props,
+        &project_id,
+        "Incident",
+        &incident_id,
+        || DomainError::NotFound("Incident not found.".to_string()),
+    )
+    .await?;
     let teams = caller_teams(&state, &props, &project_id).await;
     if !can_access_related_record(&inc.privacy, &project_id, &props, &teams) {
         return Err(DomainError::NotFound("Incident not found.".to_string()));
@@ -64,6 +73,10 @@ pub(super) async fn who_was_told_alert(
         .await?
         .filter(|a| a.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Alert not found.".to_string()))?;
+    assert_record_readable_via_pg(&state, &props, &project_id, "Alert", &alert_id, || {
+        DomainError::NotFound("Alert not found.".to_string())
+    })
+    .await?;
     let teams = caller_teams(&state, &props, &project_id).await;
     if !can_access_related_record(&alert.privacy, &project_id, &props, &teams) {
         return Err(DomainError::NotFound("Alert not found.".to_string()));

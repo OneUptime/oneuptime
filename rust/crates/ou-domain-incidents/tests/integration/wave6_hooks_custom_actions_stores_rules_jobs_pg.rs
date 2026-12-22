@@ -78,6 +78,7 @@ use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
+use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -1380,14 +1381,33 @@ async fn wave6_owner_runbook_rules_alert_fallback_and_grouping_buffer_pg() -> Te
     .await?;
 
     let rb_id = Uuid::new_v4();
+    let rb_disabled_id = Uuid::new_v4();
+    let rb_empty_id = Uuid::new_v4();
     let rbr_id = Uuid::new_v4();
+    let rb_steps = json!([
+        {
+            "id": "step-restart",
+            "type": "HttpRequest",
+            "title": "Restart API",
+            "order": 1,
+            "requireApproval": true
+        }
+    ]);
     sqlx::query(
-        r#"INSERT INTO "Runbook" ("_id", "version", "projectId", "name", "slug")
-           VALUES ($1, 1, $2, 'Restart API', $3)"#,
+        r#"INSERT INTO "Runbook" ("_id", "version", "projectId", "name", "slug", "isEnabled", "steps")
+           VALUES
+             ($1, 1, $2, 'Restart API', $3, TRUE, $7),
+             ($4, 1, $2, 'Disabled RB', $5, FALSE, $7),
+             ($6, 1, $2, 'Empty RB', $8, TRUE, '[]'::jsonb)"#,
     )
     .bind(rb_id)
     .bind(s.project_id)
     .bind(format!("rb-{}", &rb_id.to_string()[..8]))
+    .bind(rb_disabled_id)
+    .bind(format!("rbd-{}", &rb_disabled_id.to_string()[..8]))
+    .bind(rb_empty_id)
+    .bind(&rb_steps)
+    .bind(format!("rbe-{}", &rb_empty_id.to_string()[..8]))
     .execute(&pool)
     .await?;
     sqlx::query(
@@ -1399,13 +1419,15 @@ async fn wave6_owner_runbook_rules_alert_fallback_and_grouping_buffer_pg() -> Te
     .bind(s.project_id)
     .execute(&pool)
     .await?;
-    sqlx::query(
-        r#"INSERT INTO "RunbookRuleRunbook" ("runbookRuleId", "runbookId") VALUES ($1, $2)"#,
-    )
-    .bind(rbr_id)
-    .bind(rb_id)
-    .execute(&pool)
-    .await?;
+    for linked_rb in [rb_id, rb_disabled_id, rb_empty_id] {
+        sqlx::query(
+            r#"INSERT INTO "RunbookRuleRunbook" ("runbookRuleId", "runbookId") VALUES ($1, $2)"#,
+        )
+        .bind(rbr_id)
+        .bind(linked_rb)
+        .execute(&pool)
+        .await?;
+    }
 
     // 2. AlertIncidentRule WITHOUT explicit incidentSeverityId -> exercises resolve_fallback_incident_severity!
     sqlx::query(
@@ -1474,9 +1496,91 @@ async fn wave6_owner_runbook_rules_alert_fallback_and_grouping_buffer_pg() -> Te
     )
     .await?;
     assert!(added >= 2);
+    sqlx::query(
+        r#"CREATE TABLE IF NOT EXISTS "ou_jobs" (
+            "id" BIGSERIAL PRIMARY KEY NOT NULL,
+            "queue" VARCHAR(100) NOT NULL,
+            "payload" JSONB NOT NULL,
+            "status" VARCHAR(32) NOT NULL DEFAULT 'queued',
+            "priority" INT4 NOT NULL DEFAULT 0,
+            "attempts" INT4 NOT NULL DEFAULT 0,
+            "max_attempts" INT4 NOT NULL DEFAULT 5,
+            "idempotency_key" VARCHAR(200) NULL,
+            "available_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            "locked_by" VARCHAR(128) NULL,
+            "lease_expires_at" TIMESTAMPTZ NULL,
+            "last_error" TEXT NULL,
+            "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE UNIQUE INDEX IF NOT EXISTS idx_ou_jobs_active_idem
+           ON "ou_jobs" ("queue", "idempotency_key")
+           WHERE "idempotency_key" IS NOT NULL AND "status" IN ('queued', 'running')"#,
+    )
+    .execute(&pool)
+    .await?;
     let rb_runs =
         apply_runbook_rules(&pool, RuleRecordKind::Incident, s.project_id, raw_inc).await?;
     assert_eq!(rb_runs, 1);
+
+    let queued_jobs: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "ou_jobs" WHERE "queue" = $1"#)
+            .bind(QueueName::Runbook.as_str())
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        queued_jobs, 1,
+        "rule-triggered runbook must enqueue an ou_jobs row"
+    );
+
+    // #16599: verify rule-triggered RunbookExecution populated stepExecutions + stuckAfter + requeueCount
+    // and skipped the disabled and empty-steps runbooks.
+    type RuleRunbookExecRow = (
+        Uuid,
+        Option<Value>,
+        Option<chrono::DateTime<Utc>>,
+        Option<i32>,
+    );
+    let exec_rows: Vec<RuleRunbookExecRow> = sqlx::query_as(
+        r#"SELECT "runbookId", "stepExecutions", "stuckAfter", "requeueCount"
+               FROM "RunbookExecution"
+               WHERE "incidentId" = $1"#,
+    )
+    .bind(raw_inc)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(exec_rows.len(), 1);
+    assert_eq!(exec_rows[0].0, rb_id);
+    let rule_steps = exec_rows[0]
+        .1
+        .as_ref()
+        .and_then(Value::as_array)
+        .ok_or("rule-triggered stepExecutions must not be NULL")?;
+    // Legacy `requireApproval: true` on the sole step appends the "Approve the result" Manual step.
+    assert_eq!(rule_steps.len(), 2, "{rule_steps:?}");
+    assert_eq!(rule_steps[0]["step"]["id"], json!("step-restart"));
+    assert_eq!(rule_steps[0]["status"], json!("Pending"));
+    assert_eq!(rule_steps[1]["step"]["type"], json!("Manual"));
+    assert_eq!(rule_steps[1]["step"]["title"], json!("Approve the result"));
+    assert!(exec_rows[0].2.is_some(), "stuckAfter must be populated");
+    assert_eq!(exec_rows[0].3, Some(0));
+
+    // #16599: blocked project must start 0 rule-triggered runbooks.
+    sqlx::query(r#"UPDATE "Project" SET "isBlocked" = TRUE WHERE "_id" = $1"#)
+        .bind(s.project_id)
+        .execute(&pool)
+        .await?;
+    let blocked_runs =
+        apply_runbook_rules(&pool, RuleRecordKind::Incident, s.project_id, raw_inc).await?;
+    assert_eq!(blocked_runs, 0);
+    sqlx::query(r#"UPDATE "Project" SET "isBlocked" = FALSE WHERE "_id" = $1"#)
+        .bind(s.project_id)
+        .execute(&pool)
+        .await?;
 
     // Also test plan_owner_rules_for_subject + AlertReminderRule & ScheduledMaintenanceReminderRule refresh!
     if let Some(subj) = ou_domain_incidents::rules::load_rule_subject(

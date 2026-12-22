@@ -21,6 +21,7 @@ use axum::http::{Method, Request, StatusCode};
 use chrono::{Duration, TimeZone, Utc};
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{
     InteractionProps, PermissionScope, PlanType, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
@@ -375,7 +376,7 @@ async fn oncall_api_routes_cover_current_policies_overrides_test_pages_ladders_h
         Arc::new(ManualClock::new(now)),
         IncidentsSharedParts::in_process(),
     );
-    let app = crate::build_router(state);
+    let app = crate::build_router(Arc::clone(&state));
 
     let send = |method: Method, uri: String, body: Option<Value>| {
         let app = app.clone();
@@ -494,6 +495,12 @@ async fn oncall_api_routes_cover_current_policies_overrides_test_pages_ladders_h
         .or_else(|| fd["failures"][0]["eventKey"].as_str())
         .unwrap_or("c-down:incident:0")
         .to_string();
+    // Clear the 5-minute per-policy rate limit before testing fire-drill/start on the same policy.
+    let fresh_cache = Arc::new(LocalCacheBackend::new(64));
+    state.set_cache(
+        Arc::clone(&fresh_cache) as Arc<dyn CacheBackend>,
+        fresh_cache,
+    );
     let (st, fds) = send(
         Method::POST,
         "/on-call-test-page/fire-drill/start".to_string(),
@@ -670,7 +677,7 @@ async fn oncall_api_owned_scope_add_access_keypad_and_error_edges() {
         Arc::new(ManualClock::new(now)),
         IncidentsSharedParts::in_process(),
     );
-    let app = crate::build_router(state);
+    let app = crate::build_router(Arc::clone(&state));
 
     let Ok(req) = Request::builder()
         .method(Method::POST)

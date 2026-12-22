@@ -4,6 +4,7 @@ use super::*;
 use crate::draft_prompts::template_of;
 use crate::schedule_math::HolidayDates;
 use async_trait::async_trait;
+use ou_cache::CacheBackend;
 use ou_db_pg::InteractionProps;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -84,6 +85,47 @@ pub struct DraftRequest {
     pub llm_provider_id: Option<Uuid>,
 }
 
+/// Request passed to [`AiDraftProvider::start_code_task_for_caller`] when starting a
+/// postmortem action item AI code task (`POST /api/incident-postmortem-action-item/start-code-task`,
+/// `#16598`).
+#[derive(Clone)]
+pub struct StartCodeTaskRequest {
+    /// Owning project UUID.
+    pub project_id: String,
+    /// Target `IncidentPostmortemActionItem` UUID.
+    pub action_item_id: String,
+    /// Requested output kind (`"PullRequest"` or `"Test"`).
+    pub kind: String,
+    /// Target `CodeRepository` UUID.
+    pub repository_id: String,
+    /// Optional caller instructions appended to the prompt.
+    pub instructions: Option<String>,
+    /// Signed-in user ID starting the task (recorded on `AIRun.userId` and `IncidentFeed.userId`).
+    pub user_id: Option<String>,
+    /// Whether SaaS billing enforcement (`BILLING_ENABLED`) is active on this server.
+    pub is_billing_enabled: bool,
+    /// Whether to enforce full `CodeTaskGate` readiness checks (connected repo, LLM provider/credits,
+    /// daily usage limits, online Runner). True for HTTP API calls; false for legacy direct unit calls.
+    pub enforce_gate: bool,
+    /// Shared cache backend (used for Valkey-backed daily AI usage counters when available).
+    pub cache: Option<Arc<dyn CacheBackend>>,
+}
+
+impl fmt::Debug for StartCodeTaskRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StartCodeTaskRequest")
+            .field("project_id", &self.project_id)
+            .field("action_item_id", &self.action_item_id)
+            .field("kind", &self.kind)
+            .field("repository_id", &self.repository_id)
+            .field("user_id", &self.user_id)
+            .field("is_billing_enabled", &self.is_billing_enabled)
+            .field("enforce_gate", &self.enforce_gate)
+            .field("has_cache", &self.cache.is_some())
+            .finish()
+    }
+}
+
 /// Pluggable AI generation provider (postmortem drafts, notes, call summaries, code tasks).
 #[async_trait]
 pub trait AiDraftProvider: Send + Sync + fmt::Debug {
@@ -111,6 +153,22 @@ pub trait AiDraftProvider: Send + Sync + fmt::Debug {
         repository_id: &str,
         instructions: Option<&str>,
     ) -> Result<String, DomainError>;
+
+    /// Starts an AI code task with full caller context, `CodeTaskGate` readiness enforcement,
+    /// `CarriedRecords` privacy, and `IncidentFeed` recording (`#16598`).
+    async fn start_code_task_for_caller(
+        &self,
+        request: &StartCodeTaskRequest,
+    ) -> Result<String, DomainError> {
+        self.start_code_task(
+            &request.project_id,
+            &request.action_item_id,
+            &request.kind,
+            &request.repository_id,
+            request.instructions.as_deref(),
+        )
+        .await
+    }
 }
 
 /// Deterministic reference AI draft provider, for tests: its drafts are fixed text, and a
