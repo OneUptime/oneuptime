@@ -1,4 +1,5 @@
 use super::*;
+use crate::criteria_bands::band_key;
 use crate::records::{EmailReplyNote, OpenRecord};
 
 struct OpenCriteriaRecordsInput<'a> {
@@ -10,6 +11,16 @@ struct OpenCriteriaRecordsInput<'a> {
     open_alerts: &'a [OpenRecord],
     suppression: &'a DependencySuppression,
     evidence: &'a RecordEvidence<'a>,
+}
+
+struct OpenPerSeriesInput<'a> {
+    winning_matches: &'a [&'a PerSeriesMatch],
+    opening_matches: &'a [&'a PerSeriesMatch],
+    any_opens: bool,
+    open_incidents: &'a [OpenRecord],
+    open_alerts: &'a [OpenRecord],
+    suppression: &'a DependencySuppression,
+    maintenance: &'a MonitorMaintenanceSuppressionResult,
 }
 
 impl PgMonitorEvaluator {
@@ -73,7 +84,7 @@ impl PgMonitorEvaluator {
             self.apply_per_series_verdict(
                 &judged,
                 &verdict,
-                &summary,
+                &mut summary,
                 &mut evaluation,
                 &mut record_fingerprints,
                 guard,
@@ -151,8 +162,15 @@ impl PgMonitorEvaluator {
                         .status_met
                         .as_ref()
                         .filter(|status| !status.criteria_id.is_empty());
-                    self.criteria_met(&judged, met, status_met, &summary, &mut evaluation, guard)
-                        .await?;
+                    self.criteria_met(
+                        &judged,
+                        met,
+                        status_met,
+                        &mut summary,
+                        &mut evaluation,
+                        guard,
+                    )
+                    .await?;
                 }
                 None => {
                     self.no_criteria_met(&judged, &mut evaluation, guard)
@@ -202,17 +220,23 @@ impl PgMonitorEvaluator {
         &self,
         judged: &Judged<'_>,
         verdict: &StepVerdict,
-        summary: &MonitorEvaluationSummary,
+        summary: &mut MonitorEvaluationSummary,
         evaluation: &mut Evaluation,
         record_fingerprints: &mut HashMap<Uuid, String>,
         guard: &EvaluationLockGuard,
     ) -> Result<(), EvaluationError> {
-        let mut claimed_fingerprints: HashSet<String> = HashSet::new();
+        let mut claimed_bands: HashSet<(String, String)> = HashSet::new();
         let mut winning_matches: Vec<&PerSeriesMatch> = Vec::new();
         let mut breaching_by_criteria_id: HashMap<String, HashSet<String>> = HashMap::new();
 
         for m in &verdict.series_matches {
-            if claimed_fingerprints.insert(m.fingerprint.clone()) {
+            let criteria = judged
+                .criteria
+                .get(m.criteria_id.as_str())
+                .copied()
+                .unwrap_or(&m.criteria);
+            let criteria_band = band_key(criteria);
+            if claimed_bands.insert((m.fingerprint.clone(), criteria_band)) {
                 winning_matches.push(m);
                 if !m.criteria_id.is_empty() {
                     breaching_by_criteria_id
@@ -327,14 +351,19 @@ impl PgMonitorEvaluator {
         evaluation.incidents_resolved.extend(incidents.resolved);
         evaluation.alerts_resolved.extend(alerts.resolved);
 
-        let any_opens = winning_matches.iter().any(|m| {
-            let criteria = judged
-                .criteria
-                .get(m.criteria_id.as_str())
-                .copied()
-                .unwrap_or(&m.criteria);
-            truthy(criteria.get("createIncidents")) || truthy(criteria.get("createAlerts"))
-        });
+        let opening_matches: Vec<&PerSeriesMatch> = winning_matches
+            .iter()
+            .copied()
+            .filter(|m| {
+                let criteria = judged
+                    .criteria
+                    .get(m.criteria_id.as_str())
+                    .copied()
+                    .unwrap_or(&m.criteria);
+                truthy(criteria.get("createIncidents")) || truthy(criteria.get("createAlerts"))
+            })
+            .collect();
+        let any_opens = !opening_matches.is_empty();
         let suppression = if any_opens {
             self.records
                 .dependency_suppression(judged.monitor_id)
@@ -342,107 +371,49 @@ impl PgMonitorEvaluator {
         } else {
             DependencySuppression::default()
         };
+        let maintenance = if any_opens {
+            self.maintenance_suppression
+                .evaluate(
+                    &self.pool,
+                    judged.monitor.project_id,
+                    &judged.monitor.identity.monitor_type,
+                    &judged.monitor.steps,
+                    &opening_matches,
+                    || async {
+                        judged
+                            .resources
+                            .resolve_configured(
+                                &self.pool,
+                                judged.monitor.project_id,
+                                judged.monitor_id,
+                                &judged.monitor.identity.monitor_type,
+                            )
+                            .await
+                            .clone()
+                    },
+                )
+                .await
+        } else {
+            MonitorMaintenanceSuppressionResult::default()
+        };
 
         ensure_lock_held(guard)?;
-        // Resolve every breaching series that will open an incident or alert together in one
-        // batched read per resource kind, shared by both incidents and alerts of this evaluation
-        // (Node's `SeriesResourcesOfEvaluation.resolve`, #10315, #15517).
-        if any_opens && !suppression.is_suppressed() {
-            let to_resolve: Vec<&Map<String, Value>> = winning_matches
-                .iter()
-                .filter(|m| !m.labels.is_empty())
-                .filter(|m| {
-                    let criteria = judged
-                        .criteria
-                        .get(m.criteria_id.as_str())
-                        .copied()
-                        .unwrap_or(&m.criteria);
-                    let fp_opt = (m.fingerprint != WHOLE_MONITOR_FINGERPRINT)
-                        .then_some(m.fingerprint.as_str());
-                    self.records.would_open_for_criteria(
-                        RecordKind::Incident,
-                        criteria,
-                        &incidents.open,
-                        &suppression,
-                        fp_opt,
-                    ) || self.records.would_open_for_criteria(
-                        RecordKind::Alert,
-                        criteria,
-                        &alerts.open,
-                        &suppression,
-                        fp_opt,
-                    )
-                })
-                .map(|m| &m.labels)
-                .collect();
-            if !to_resolve.is_empty() {
-                judged
-                    .resources
-                    .resolve_series(
-                        &self.pool,
-                        judged.monitor.project_id,
-                        &judged.monitor.identity.monitor_type,
-                        &to_resolve,
-                    )
-                    .await;
-            }
-        }
-        for m in &winning_matches {
-            let criteria = judged
-                .criteria
-                .get(m.criteria_id.as_str())
-                .copied()
-                .unwrap_or(&m.criteria);
-            let opening = Opening {
-                monitor: &judged.monitor.identity,
-                monitor_id: judged.monitor_id,
-                project_id: judged.monitor.project_id,
-                criteria,
-                root_cause: &m.root_cause,
-                check: judged.check,
-                resources: &judged.resources,
-            };
-            let fp_opt =
-                (m.fingerprint != WHOLE_MONITOR_FINGERPRINT).then_some(m.fingerprint.as_str());
-            let labels_opt = (!m.labels.is_empty()).then_some(&m.labels);
-            let evidence = build_record_evidence(judged, criteria, summary, None);
-            let opened_inc = self
-                .records
-                .open_for_criteria_with_evidence(
-                    RecordKind::Incident,
-                    opening,
-                    &incidents.open,
-                    &suppression,
-                    fp_opt,
-                    labels_opt,
-                    m.context.as_ref(),
-                    Some(&evidence),
-                )
-                .await;
-            let opened_alerts = self
-                .records
-                .open_for_criteria_with_evidence(
-                    RecordKind::Alert,
-                    opening,
-                    &alerts.open,
-                    &suppression,
-                    fp_opt,
-                    labels_opt,
-                    m.context.as_ref(),
-                    Some(&evidence),
-                )
-                .await;
-            if let Some(fp) = fp_opt {
-                for id in &opened_inc {
-                    record_fingerprints.insert(*id, fp.to_string());
-                }
-                for id in &opened_alerts {
-                    record_fingerprints.insert(*id, fp.to_string());
-                }
-            }
-            evaluation.incidents_opened.extend(opened_inc);
-            evaluation.alerts_opened.extend(opened_alerts);
-        }
+        self.open_per_series_records(
+            judged,
+            OpenPerSeriesInput {
+                winning_matches: &winning_matches,
+                opening_matches: &opening_matches,
+                any_opens,
+                open_incidents: &incidents.open,
+                open_alerts: &alerts.open,
+                suppression: &suppression,
+                maintenance: &maintenance,
+            },
+            summary,
+            evaluation,
+            record_fingerprints,
+        )
+        .await;
 
         if !judged.hold_status {
             ensure_lock_held(guard)?;
@@ -456,14 +427,28 @@ impl PgMonitorEvaluator {
                     .get(status.criteria_id.as_str())
                     .map(|criteria| (status, *criteria))
             });
+            let breaching_opening_fps: HashSet<String> = opening_matches
+                .iter()
+                .map(|m| m.fingerprint.clone())
+                .collect();
+            let hold_for_openstack_maintenance = any_opens
+                && is_every_breach_under_maintenance(
+                    &judged.monitor.identity.monitor_type,
+                    true,
+                    status_criteria.map(|(_, c)| c),
+                    &breaching_opening_fps,
+                    &maintenance.suppressed_series_fingerprints,
+                );
             if let Some((status, status_criteria)) = status_criteria {
-                let root_cause = Some(status.root_cause.as_str())
-                    .filter(|cause| !cause.is_empty())
-                    .or(evaluation.root_cause.as_deref())
-                    .unwrap_or("Per-series criteria met.");
-                evaluation.status_changed_to = self
-                    .apply_status(judged, status_criteria, root_cause)
-                    .await?;
+                if !hold_for_openstack_maintenance {
+                    let root_cause = Some(status.root_cause.as_str())
+                        .filter(|cause| !cause.is_empty())
+                        .or(evaluation.root_cause.as_deref())
+                        .unwrap_or("Per-series criteria met.");
+                    evaluation.status_changed_to = self
+                        .apply_status(judged, status_criteria, root_cause)
+                        .await?;
+                }
             } else if !preserve_on_silence
                 && incidents.open.is_empty()
                 && alerts.open.is_empty()
@@ -489,6 +474,153 @@ impl PgMonitorEvaluator {
         Ok(())
     }
 
+    async fn open_per_series_records(
+        &self,
+        judged: &Judged<'_>,
+        input: OpenPerSeriesInput<'_>,
+        summary: &mut MonitorEvaluationSummary,
+        evaluation: &mut Evaluation,
+        record_fingerprints: &mut HashMap<Uuid, String>,
+    ) {
+        let OpenPerSeriesInput {
+            winning_matches,
+            opening_matches,
+            any_opens,
+            open_incidents,
+            open_alerts,
+            suppression,
+            maintenance,
+        } = input;
+
+        if maintenance.is_monitor_suppressed() {
+            let mut recorded_criteria: HashSet<String> = HashSet::new();
+            for m in opening_matches {
+                if recorded_criteria.insert(m.criteria_id.clone()) {
+                    let criteria = judged
+                        .criteria
+                        .get(m.criteria_id.as_str())
+                        .copied()
+                        .unwrap_or(&m.criteria);
+                    record_monitor_suppressed(summary, criteria, maintenance, judged.now);
+                }
+            }
+            return;
+        }
+
+        // Resolve every breaching series that will open an incident or alert together in one
+        // batched read per resource kind, shared by both incidents and alerts of this evaluation
+        // (Node's `SeriesResourcesOfEvaluation.resolve`, #10315, #15517).
+        if any_opens && !suppression.is_suppressed() {
+            let to_resolve: Vec<&Map<String, Value>> = winning_matches
+                .iter()
+                .filter(|m| {
+                    !m.labels.is_empty()
+                        && !maintenance
+                            .suppressed_series_fingerprints
+                            .contains(&m.fingerprint)
+                })
+                .filter(|m| {
+                    let criteria = judged
+                        .criteria
+                        .get(m.criteria_id.as_str())
+                        .copied()
+                        .unwrap_or(&m.criteria);
+                    let fp_opt = (m.fingerprint != WHOLE_MONITOR_FINGERPRINT)
+                        .then_some(m.fingerprint.as_str());
+                    self.records.would_open_for_criteria(
+                        RecordKind::Incident,
+                        criteria,
+                        open_incidents,
+                        suppression,
+                        fp_opt,
+                    ) || self.records.would_open_for_criteria(
+                        RecordKind::Alert,
+                        criteria,
+                        open_alerts,
+                        suppression,
+                        fp_opt,
+                    )
+                })
+                .map(|m| &m.labels)
+                .collect();
+            if !to_resolve.is_empty() {
+                judged
+                    .resources
+                    .resolve_series(
+                        &self.pool,
+                        judged.monitor.project_id,
+                        &judged.monitor.identity.monitor_type,
+                        &to_resolve,
+                    )
+                    .await;
+            }
+        }
+
+        for m in winning_matches {
+            let criteria = judged
+                .criteria
+                .get(m.criteria_id.as_str())
+                .copied()
+                .unwrap_or(&m.criteria);
+            if maintenance
+                .suppressed_series_fingerprints
+                .contains(&m.fingerprint)
+            {
+                record_series_suppressed(summary, criteria, &m.fingerprint, judged.now);
+                continue;
+            }
+            let opening = Opening {
+                monitor: &judged.monitor.identity,
+                monitor_id: judged.monitor_id,
+                project_id: judged.monitor.project_id,
+                criteria,
+                root_cause: &m.root_cause,
+                check: judged.check,
+                resources: &judged.resources,
+            };
+            let fp_opt =
+                (m.fingerprint != WHOLE_MONITOR_FINGERPRINT).then_some(m.fingerprint.as_str());
+            let labels_opt = (!m.labels.is_empty()).then_some(&m.labels);
+            let evidence = build_record_evidence(judged, criteria, summary, None);
+            let opened_inc = self
+                .records
+                .open_for_criteria_with_evidence(
+                    RecordKind::Incident,
+                    opening,
+                    open_incidents,
+                    suppression,
+                    fp_opt,
+                    labels_opt,
+                    m.context.as_ref(),
+                    Some(&evidence),
+                )
+                .await;
+            let opened_alerts = self
+                .records
+                .open_for_criteria_with_evidence(
+                    RecordKind::Alert,
+                    opening,
+                    open_alerts,
+                    suppression,
+                    fp_opt,
+                    labels_opt,
+                    m.context.as_ref(),
+                    Some(&evidence),
+                )
+                .await;
+            if let Some(fp) = fp_opt {
+                for id in &opened_inc {
+                    record_fingerprints.insert(*id, fp.to_string());
+                }
+                for id in &opened_alerts {
+                    record_fingerprints.insert(*id, fp.to_string());
+                }
+            }
+            evaluation.incidents_opened.extend(opened_inc);
+            evaluation.alerts_opened.extend(opened_alerts);
+        }
+    }
+
     /// Node's path for a check that met a criteria: the status it sets (or
     /// the default one), then the records it resolves, then those it opens.
     pub(super) async fn criteria_met(
@@ -496,7 +628,7 @@ impl PgMonitorEvaluator {
         judged: &Judged<'_>,
         met: &MetCriteria,
         status_met: Option<&MetCriteria>,
-        summary: &MonitorEvaluationSummary,
+        summary: &mut MonitorEvaluationSummary,
         evaluation: &mut Evaluation,
         guard: &EvaluationLockGuard,
     ) -> Result<(), EvaluationError> {
@@ -528,6 +660,31 @@ impl PgMonitorEvaluator {
                 .await?
         } else {
             DependencySuppression::default()
+        };
+        let maintenance = if opens {
+            self.maintenance_suppression
+                .evaluate(
+                    &self.pool,
+                    judged.monitor.project_id,
+                    &judged.monitor.identity.monitor_type,
+                    &judged.monitor.steps,
+                    &[],
+                    || async {
+                        judged
+                            .resources
+                            .resolve_configured(
+                                &self.pool,
+                                judged.monitor.project_id,
+                                judged.monitor_id,
+                                &judged.monitor.identity.monitor_type,
+                            )
+                            .await
+                            .clone()
+                    },
+                )
+                .await
+        } else {
+            MonitorMaintenanceSuppressionResult::default()
         };
 
         ensure_lock_held(guard)?;
@@ -635,6 +792,10 @@ impl PgMonitorEvaluator {
         }
 
         ensure_lock_held(guard)?;
+        if opens && maintenance.is_monitor_suppressed() {
+            record_monitor_suppressed(summary, criteria, &maintenance, judged.now);
+            return Ok(());
+        }
         let evidence = build_record_evidence(judged, criteria, summary, None);
         let is_open_for_every_email = judged.monitor.identity.monitor_type
             == monitor_type::INCOMING_EMAIL

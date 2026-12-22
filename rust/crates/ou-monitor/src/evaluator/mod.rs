@@ -43,6 +43,10 @@ use crate::lock_renewal::{
     DistributedLockRenewer, EvaluationLockGuard, LockLeaseRenewer, ValkeyLockRenewer,
     EVALUATION_LOCK_REFRESH_INTERVAL,
 };
+use crate::maintenance_suppression::{
+    is_every_breach_under_maintenance, record_monitor_suppressed, record_series_suppressed,
+    MaintenanceSuppressionCache, MonitorMaintenanceSuppressionResult,
+};
 use crate::monitor_keys::{KeySecrets, MonitorKeyColumn, PauseReason, PresentedKey};
 use crate::monitor_log::{
     compute_probe_state_fingerprint, persist_incoming_email_request,
@@ -731,6 +735,9 @@ pub struct PgMonitorEvaluator {
     /// Optional steady-state write fence throttling redundant `MonitorProbe.lastMonitoringLog`
     /// JSONB TOAST updates (`MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS`, `#14693`).
     last_log_fence: Option<ProbeLastLogWriteFence>,
+    /// Per-project generation-keyed cache of resources inside ongoing scheduled maintenance
+    /// windows (`MonitorMaintenanceSuppression`, `#11746`).
+    maintenance_suppression: MaintenanceSuppressionCache,
 }
 
 /// What reads the monitors' secrets for [`PgMonitorEvaluator`]: the keys they are encrypted
@@ -790,6 +797,7 @@ impl PgMonitorEvaluator {
             probe_result_order: ProbeResultOrderTracker::new(),
             secret_reader: None,
             last_log_fence: None,
+            maintenance_suppression: MaintenanceSuppressionCache::new(),
         }
     }
 
@@ -847,6 +855,7 @@ impl PgMonitorEvaluator {
     pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
         self.verdict_store = Some(Arc::new(CacheProbeVerdictStore::new(Arc::clone(&cache))));
         self.heartbeat_state = Some(MonitorHeartbeatState::with_cache(Arc::clone(&cache)));
+        self.maintenance_suppression = MaintenanceSuppressionCache::with_cache(Arc::clone(&cache));
         self.probe_result_order = ProbeResultOrderTracker::with_cache(cache);
         self
     }
