@@ -4,11 +4,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::docs_site_links::AppDocsSiteLinks;
+use async_trait::async_trait;
 use axum::Router;
 use ou_admin::admin_configuration::AdminConfigSnapshot;
 use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::HealthThresholds;
 use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState, HealthSettings};
+use ou_ai::auto_remediation::chat_actions::AiRemediationApprovalPresses;
 use ou_analytics_api::read_scope::{PgResourceScopeStore, ReadScopes};
 use ou_auth::pg_store::PgIdentityStore;
 use ou_base_api::{
@@ -19,7 +21,8 @@ use ou_cache::CacheBackend;
 use ou_codegen::openapi::{OpenApiHttpState, OpenApiVersion};
 use ou_config::{EnvSource, FeatureSet};
 use ou_crypto::decrypt_with_rotation;
-use ou_db_pg::SqlxPgExecutor;
+use ou_db_pg::workspace_messaging::WorkspaceMessaging;
+use ou_db_pg::{PgService, SqlxPgExecutor};
 use ou_domain_incidents::twilio::TwilioStatusCallbackSignatures;
 use ou_domain_platform::security_playbook_decision::PlatformPlaybookApprovalPresses;
 use ou_frontend_host::api_reference::ApiReferenceEngine;
@@ -34,6 +37,9 @@ use ou_notifications::messaging_push::{
     ExpoPushClient, TelegramClient, WhatsAppClient, WhatsAppSendsOnTheirWay,
 };
 use ou_notifications::project_messaging::{MessagingCostConfig, ProjectSendChecks};
+use ou_notifications::remediation_approval::{
+    RemediationApprovalPresses, RemediationPress, RemediationPressOutcome,
+};
 use ou_notifications::router::admin_email::PgUserEmails;
 use ou_notifications::router::alt_callbacks::{AltProviderCallbackSecrets, SinchVoiceAppSecret};
 use ou_notifications::router::{
@@ -54,10 +60,11 @@ use ou_security::{
     VerificationCodeRateLimitConfig, WrongClusterKeyLimit,
 };
 use serde_json::Value;
+use sqlx::PgPool;
 
 use crate::database::AppDatabase;
 use crate::datastores::Datastores;
-use crate::enterprise::EnterpriseContext;
+use crate::enterprise::{EnterpriseContext, EnterpriseModule};
 use crate::frontend::admin::AdminPageAccess;
 use crate::frontend::env::FrontendEnvironment;
 use crate::frontend::{FirstAccount, FrontendHost, FrontendSettings, PublicPages};
@@ -473,16 +480,16 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
             )
             .with_workspace_messaging(Arc::new(context.database.workspace_messaging())),
         )),
-        // A press of an AI remediation fix's buttons in Slack or Microsoft Teams (#15545).
-        remediation_approvals: Some(Arc::new(
-            ou_ai::auto_remediation::chat_actions::AiRemediationApprovalPresses::new(
-                context.datastores.postgres.clone(),
-                context.database.service(),
-                Arc::new(context.database.workspace_messaging()),
-                Some(context.config.base_url().to_owned()),
-                None,
-            ),
-        )),
+        // A press of an AI remediation fix's buttons in Slack or Microsoft Teams (#15545, #16634),
+        // resolving live Enterprise product branding with config fallback.
+        remediation_approvals: Some(Arc::new(BrandedRemediationApprovalPresses {
+            pool: context.datastores.postgres.clone(),
+            service: context.database.service(),
+            messaging: Arc::new(context.database.workspace_messaging()),
+            dashboard_url: Some(context.config.base_url().to_owned()),
+            enterprise: context.edition.module().map(Arc::clone),
+            fallback_product_name: context.config.product_name.clone(),
+        })),
         chat_ai: Some(chat_ai_answerer),
         email_event_secrets: context.email_event_secrets.clone(),
         alt_callback_secrets,
@@ -1136,13 +1143,140 @@ pub(super) fn workflow(context: &Context<'_>, builder: &mut Builder) {
     builder.wired(WORKFLOW_ROUTER, wiring);
 }
 
+/// Wraps [`AiRemediationApprovalPresses`] so Slack and Microsoft Teams remediation approval
+/// responses carry the installation's live Enterprise product name (falling back to
+/// `AppConfig::product_name`, `#16634`).
+struct BrandedRemediationApprovalPresses {
+    pool: PgPool,
+    service: Arc<PgService>,
+    messaging: Arc<dyn WorkspaceMessaging>,
+    dashboard_url: Option<String>,
+    enterprise: Option<Arc<dyn EnterpriseModule>>,
+    fallback_product_name: String,
+}
+
+#[async_trait]
+impl RemediationApprovalPresses for BrandedRemediationApprovalPresses {
+    async fn press(&self, press: RemediationPress<'_>) -> RemediationPressOutcome {
+        let product_name = match &self.enterprise {
+            Some(module) => module
+                .product_branding()
+                .await
+                .and_then(|branding| branding.product_name)
+                .filter(|name| !name.trim().is_empty()),
+            None => None,
+        }
+        .or_else(|| {
+            let trimmed = self.fallback_product_name.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        });
+
+        AiRemediationApprovalPresses::new(
+            self.pool.clone(),
+            Arc::clone(&self.service),
+            Arc::clone(&self.messaging),
+            self.dashboard_url.clone(),
+            product_name,
+        )
+        .press(press)
+        .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ou_crypto::encrypt;
+    use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceType};
+    use ou_db_pg::{InteractionProps, PgServiceConfig};
+    use ou_frontend_host::spa::ProductBranding;
+    use ou_notifications::chat_members::ChatMember;
+    use ou_notifications::remediation_approval::VIEW_APPROVE_REMEDIATION;
     use serde_json::json;
     use sqlx::postgres::PgPoolOptions;
     use std::time::Duration;
+    use uuid::Uuid;
+
+    #[derive(Debug)]
+    struct MockBrandedEnterprise {
+        product_name: Option<String>,
+    }
+
+    #[async_trait]
+    impl EnterpriseModule for MockBrandedEnterprise {
+        fn name(&self) -> &str {
+            "mock-enterprise"
+        }
+
+        fn version(&self) -> &str {
+            "1.0.0"
+        }
+
+        async fn product_branding(&self) -> Option<ProductBranding> {
+            self.product_name.as_ref().map(|name| ProductBranding {
+                product_name: Some(name.clone()),
+                favicon_url: None,
+                logo_url: None,
+                dark_logo_url: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn branded_remediation_approval_presses_uses_enterprise_and_config_product_name(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let lazy_pool = PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(50))
+            .connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(lazy_pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let member = ChatMember {
+            project_id: Uuid::new_v4(),
+            user_id: Uuid::new_v4(),
+            props: InteractionProps::root(),
+        };
+        let press = RemediationPress {
+            member: &member,
+            action_id: VIEW_APPROVE_REMEDIATION,
+            value: "invalid-action-value",
+            workspace_type: WorkspaceType::Slack,
+        };
+
+        // 1. Live Enterprise white-label branding takes precedence over fallback config.
+        let enterprise_presses = BrandedRemediationApprovalPresses {
+            pool: lazy_pool.clone(),
+            service: Arc::clone(&service),
+            messaging: Arc::new(NotPortedWorkspaceMessaging),
+            dashboard_url: Some("https://acme.example.com".to_owned()),
+            enterprise: Some(Arc::new(MockBrandedEnterprise {
+                product_name: Some("Acme Ops".to_owned()),
+            })),
+            fallback_product_name: "Fallback Name".to_owned(),
+        };
+        let outcome = enterprise_presses.press(press).await;
+        assert!(
+            matches!(&outcome, RemediationPressOutcome::Answer { text, .. } if text.contains("Acme Ops") && !text.contains("OneUptime")),
+            "expected Enterprise product name in reply, got: {outcome:?}"
+        );
+
+        // 2. Without Enterprise branding, falls back to AppConfig::product_name.
+        let config_presses = BrandedRemediationApprovalPresses {
+            pool: lazy_pool,
+            service,
+            messaging: Arc::new(NotPortedWorkspaceMessaging),
+            dashboard_url: None,
+            enterprise: None,
+            fallback_product_name: "Custom Monitor".to_owned(),
+        };
+        let fallback_outcome = config_presses.press(press).await;
+        assert!(
+            matches!(&fallback_outcome, RemediationPressOutcome::Answer { text, .. } if text.contains("Custom Monitor")),
+            "expected configured fallback product name in reply, got: {fallback_outcome:?}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn parse_global_telephony_clients_and_secrets_extracts_gateway_and_all_alt_providers() {
