@@ -463,6 +463,8 @@ pub struct CoreDomainState {
     /// `device_management::transport::Guarded`).
     pub device_management_transport:
         Option<Arc<dyn crate::device_management::transport::Transport>>,
+    /// Per-replica 5-second cache and live degradation tracker for `GET /api/project-server-impact`.
+    pub(crate) server_impact: crate::projects::server_impact::ServerImpactCache,
 }
 
 impl std::fmt::Debug for CoreDomainState {
@@ -533,6 +535,7 @@ impl CoreDomainState {
             product_feedback_limits: Arc::default(),
             saas_analytics: Arc::default(),
             device_management_transport: None,
+            server_impact: crate::projects::server_impact::ServerImpactCache::default(),
             clock,
             domain_verifier: Arc::new(InMemoryDomainVerifier::default()),
             custom_domains: None,
@@ -712,6 +715,7 @@ impl CoreDomainState {
             product_feedback_limits: Arc::default(),
             saas_analytics: Arc::new(crate::saas_analytics::SaasAnalytics::from_env(env, false)),
             device_management_transport: None,
+            server_impact: crate::projects::server_impact::ServerImpactCache::default(),
         }
     }
 

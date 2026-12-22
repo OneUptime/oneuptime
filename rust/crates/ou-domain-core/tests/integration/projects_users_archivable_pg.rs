@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
-use chrono::Utc;
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use http_body_util::BodyExt;
 use ou_auth::server_sending::SeatLimitChecker;
 use ou_auth::AuthError;
@@ -966,7 +966,8 @@ async fn wave4g_shared_names_unique_names_used_by_and_oss_check_in() -> TestResu
         .iter()
         .any(|k| k["tableName"] == "Monitor" && k["groupCount"] == 1)));
 
-    // 2. GET /api/project-server-impact returns the three nullable areas
+    // 2. GET /api/project-server-impact returns real degraded timestamps when open
+    //    InstanceHealthFindingPeriod rows exist on self-hosted, and suppresses on Cloud.
     let (st, impact) = send_json(
         &h.app,
         Method::GET,
@@ -980,6 +981,148 @@ async fn wave4g_shared_names_unique_names_used_by_and_oss_check_in() -> TestResu
     assert!(impact["telemetryDelayed"].is_null());
     assert!(impact["notificationsDelayed"].is_null());
     assert!(impact["monitorsCheckedLate"].is_null());
+
+    let now = DateTime::from_timestamp_millis(Utc::now().timestamp_millis())
+        .ok_or("invalid timestamp")?;
+    let t_tel = now - ChronoDuration::minutes(9);
+    let t_notif = now - ChronoDuration::minutes(6);
+    let t_mon = now - ChronoDuration::minutes(4);
+    let t_seen = now - ChronoDuration::minutes(1);
+    for (finding_key, finding_id, opened_at) in [
+        (
+            "clickhouse-inserts-refused-otel",
+            "clickhouse-inserts-refused",
+            t_tel,
+        ),
+        (
+            "queue-backlog-WorkerNotifications",
+            "queue-backlog",
+            t_notif,
+        ),
+        ("global-probe-behind-us-east", "global-probe-behind", t_mon),
+    ] {
+        let finding = json!({ "id": finding_key, "level": "fix" });
+        sqlx::query(
+            r#"INSERT INTO "InstanceHealthFindingPeriod"
+               ("_id", "version", "findingKey", "findingId", "level", "lastLevel",
+                "openedAt", "lastSeenAt", "checkCount", "worstFinding", "lastFinding")
+               VALUES ($1, 1, $2, $3, 'fix', 'fix', $4, $5, 2, $6, $6)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(finding_key)
+        .bind(finding_id)
+        .bind(opened_at)
+        .bind(t_seen)
+        .bind(&finding)
+        .execute(&pool)
+        .await?;
+    }
+    let impact_auth = Arc::new(InMemoryAuthResolver::new(JWT_SECRET));
+    impact_auth.add_project(ProjectAuthState {
+        project_id: PROJECT_A.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    impact_auth.set_user_global_permissions(
+        OWNER,
+        UserGlobalAccessPermission {
+            project_ids: vec![PROJECT_A.to_string()],
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        },
+    );
+    impact_auth.set_user_tenant_permissions(
+        OWNER,
+        PROJECT_A,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let impact_jwt = impact_auth.sign_user_jwt(&UserSessionClaims {
+        user_id: OWNER.to_string(),
+        is_master_admin: false,
+        session_id: Some(Uuid::new_v4().to_string()),
+        exp: Some(4_102_444_800),
+    })?;
+    let impact_store =
+        Arc::new(PgCoreStore::new(pool.clone()).with_encryption_secret(ENCRYPTION_SECRET));
+    let self_hosted_app = build_router(Arc::new(CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            encryption_secret: ENCRYPTION_SECRET.to_string(),
+            billing_enabled: false,
+            ..CoreDomainConfig::default()
+        },
+        impact_auth.clone(),
+        impact_store.clone(),
+    )));
+    let (st, degraded) = send_json(
+        &self_hosted_app,
+        Method::GET,
+        "/api/project-server-impact",
+        Some(&impact_jwt),
+        Some(PROJECT_A),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "degraded server-impact: {degraded}");
+    let fmt_iso = |dt: DateTime<Utc>| dt.to_rfc3339_opts(SecondsFormat::Millis, true);
+    assert_eq!(degraded["telemetryDelayed"]["since"], fmt_iso(t_tel));
+    assert_eq!(degraded["notificationsDelayed"]["since"], fmt_iso(t_notif));
+    assert_eq!(degraded["monitorsCheckedLate"]["since"], fmt_iso(t_mon));
+
+    // OneUptime Cloud (billing_enabled == true) suppresses all three impact areas.
+    let cloud_app = build_router(Arc::new(CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            encryption_secret: ENCRYPTION_SECRET.to_string(),
+            billing_enabled: true,
+            ..CoreDomainConfig::default()
+        },
+        impact_auth.clone(),
+        impact_store.clone(),
+    )));
+    let (st, cloud_impact) = send_json(
+        &cloud_app,
+        Method::GET,
+        "/api/project-server-impact",
+        Some(&impact_jwt),
+        Some(PROJECT_A),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "cloud server-impact: {cloud_impact}");
+    assert!(cloud_impact["telemetryDelayed"].is_null());
+    assert!(cloud_impact["notificationsDelayed"].is_null());
+    assert!(cloud_impact["monitorsCheckedLate"].is_null());
+
+    // Closing the finding periods restores all three areas to null on a fresh read.
+    sqlx::query(r#"UPDATE "InstanceHealthFindingPeriod" SET "closedAt" = NOW()"#)
+        .execute(&pool)
+        .await?;
+    let recovered_app = build_router(Arc::new(CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            encryption_secret: ENCRYPTION_SECRET.to_string(),
+            billing_enabled: false,
+            ..CoreDomainConfig::default()
+        },
+        impact_auth,
+        impact_store,
+    )));
+    let (st, recovered) = send_json(
+        &recovered_app,
+        Method::GET,
+        "/api/project-server-impact",
+        Some(&impact_jwt),
+        Some(PROJECT_A),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "recovered server-impact: {recovered}");
+    assert!(recovered["telemetryDelayed"].is_null());
+    assert!(recovered["notificationsDelayed"].is_null());
+    assert!(recovered["monitorsCheckedLate"].is_null());
 
     // 3. POST /api/open-source-deployment/register & /check-in
     let (st, _) = send_json(
