@@ -773,10 +773,17 @@ async fn release_policy_numbers(
         return refusal;
     }
 
-    let rows = store
-        .list_policy_phone_numbers(&policy.id)
-        .await
-        .unwrap_or_default();
+    let rows = match store.list_policy_phone_numbers(&policy.id).await {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::error!(
+                error = %err,
+                policy_id = %policy.id,
+                "Failed to list IncomingCallPolicyPhoneNumber rows before release"
+            );
+            return answers::unexplained_answer(&request_id);
+        }
+    };
     let targets: Vec<_> = match phone_number_row_id {
         Some(target_id) => rows
             .into_iter()
@@ -786,26 +793,57 @@ async fn release_policy_numbers(
     };
 
     for row in &targets {
-        if let Some(provider_sid) = row.call_provider_phone_number_id.as_deref() {
+        if let Some(provider_sid) = row
+            .call_provider_phone_number_id
+            .as_deref()
+            .filter(|sid| !sid.trim().is_empty())
+        {
             let cfg_id = row
                 .project_call_sms_config_id
                 .as_deref()
                 .or(policy.project_call_sms_config_id.as_deref());
-            if let Ok(twilio) =
-                resolve_twilio_for_config(&state, &caller.project_id, cfg_id, &request_id).await
+            let twilio = match resolve_twilio_for_config(
+                &state,
+                &caller.project_id,
+                cfg_id,
+                &request_id,
+            )
+            .await
             {
-                if let Err(err) = twilio.release_number(provider_sid).await {
-                    tracing::error!("Failed to release provider number {provider_sid}: {err}");
-                    return answers::unexplained_answer(&request_id);
+                Ok(client) => client,
+                Err(resp) => {
+                    tracing::error!(
+                        policy_id = %policy.id,
+                        phone_number_row_id = %row.id,
+                        provider_sid,
+                        "Cannot release provider number because Twilio config could not be resolved"
+                    );
+                    return resp;
                 }
+            };
+            if let Err(err) = twilio.release_number(provider_sid).await {
+                tracing::error!("Failed to release provider number {provider_sid}: {err}");
+                return answers::unexplained_answer(&request_id);
             }
         }
-        let _ = store.delete_policy_phone_number(&row.id).await;
+        if let Err(err) = store.delete_policy_phone_number(&row.id).await {
+            tracing::error!(
+                error = %err,
+                policy_id = %policy.id,
+                phone_number_row_id = %row.id,
+                "Failed to delete IncomingCallPolicyPhoneNumber after releasing Twilio number"
+            );
+            return answers::unexplained_answer(&request_id);
+        }
     }
 
     if targets.is_empty() && phone_number_row_id.is_none() {
-        if let Some(provider_sid) = policy.call_provider_phone_number_id.as_deref() {
-            if let Ok(twilio) = resolve_twilio_for_config(
+        if let Some(provider_sid) = policy
+            .call_provider_phone_number_id
+            .as_deref()
+            .filter(|sid| !sid.trim().is_empty())
+        {
+            let twilio = match resolve_twilio_for_config(
                 &state,
                 &caller.project_id,
                 policy.project_call_sms_config_id.as_deref(),
@@ -813,13 +851,29 @@ async fn release_policy_numbers(
             )
             .await
             {
-                if let Err(err) = twilio.release_number(provider_sid).await {
-                    tracing::error!("Failed to release legacy number {provider_sid}: {err}");
-                    return answers::unexplained_answer(&request_id);
+                Ok(client) => client,
+                Err(resp) => {
+                    tracing::error!(
+                        policy_id = %policy.id,
+                        provider_sid,
+                        "Cannot release legacy provider number because Twilio config could not be resolved"
+                    );
+                    return resp;
                 }
+            };
+            if let Err(err) = twilio.release_number(provider_sid).await {
+                tracing::error!("Failed to release legacy number {provider_sid}: {err}");
+                return answers::unexplained_answer(&request_id);
             }
         }
-        let _ = store.clear_legacy_policy_phone_number(&policy.id).await;
+        if let Err(err) = store.clear_legacy_policy_phone_number(&policy.id).await {
+            tracing::error!(
+                error = %err,
+                policy_id = %policy.id,
+                "Failed to clear legacy IncomingCallPolicy phone number after releasing Twilio number"
+            );
+            return answers::unexplained_answer(&request_id);
+        }
     }
 
     (StatusCode::OK, Json(json!({ "success": true }))).into_response()

@@ -226,7 +226,14 @@ pub async fn release_twilio_numbers_for_call_sms_config(
                 .get::<Option<String>, _>("callProviderPhoneNumberId")
                 .filter(|s| !s.trim().is_empty())
             {
-                let _ = tw.release_number(&sid).await;
+                if let Err(err) = tw.release_number(&sid).await {
+                    tracing::warn!(
+                        error = %err,
+                        config_id = %config_id,
+                        provider_sid = %sid,
+                        "Failed to release Twilio phone number while deleting ProjectCallSMSConfig"
+                    );
+                }
             }
         }
     }

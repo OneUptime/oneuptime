@@ -1,5 +1,7 @@
 //! `ModelHooks` implementation for `Incident` and `Alert` (`RecordHooks`).
 
+use std::collections::HashMap;
+
 use super::*;
 
 #[async_trait]
@@ -47,11 +49,20 @@ impl ModelHooks for RecordHooks {
         }
         let record_type = self.record.workspace("", "").event_type;
         let told = select_to_tell(record_type, &update_by.data);
-        if told.is_some() || is_told_alone(&update_by.data) {
+        let is_postmortem_written =
+            self.record == Record::Incident && is_postmortem_written_by(&update_by.data);
+        if told.is_some() || is_told_alone(&update_by.data) || is_postmortem_written {
             let mut select = told.unwrap_or_default();
             select.extend(columns(&["_id", "projectId"]));
             if update_by.data.contains_key("postmortemNote") {
                 select.insert("postmortemNote".to_string(), json!(true));
+            }
+            if is_postmortem_written {
+                select.insert("postmortemNote".to_string(), json!(true));
+                select.insert("showPostmortemOnStatusPage".to_string(), json!(true));
+                if !is_postmortem_status_written_by(&update_by.data) {
+                    select.insert("postmortemStatusId".to_string(), json!(true));
+                }
             }
             let before = ctx
                 .service
@@ -112,6 +123,43 @@ impl ModelHooks for RecordHooks {
                     .workspace_messaging
                     .refresh_channel_topic(&record)
                     .await;
+            }
+        }
+
+        // Advance `postmortemStatusId` automatically when `postmortemNote` or
+        // `showPostmortemOnStatusPage` is updated (`IncidentService.movePostmortemStatusAfterUpdate`,
+        // #16424): Not Started -> Draft on first note, -> Completed on status-page publish,
+        // unless the update explicitly wrote `postmortemStatusId` / `postmortemStatus`.
+        if self.record == Record::Incident
+            && is_postmortem_written_by(data)
+            && !is_postmortem_status_written_by(data)
+        {
+            let mut statuses_by_project: HashMap<String, Vec<PgRow>> = HashMap::new();
+            for &rec_id in updated_ids {
+                let rec_id_str = rec_id.to_string();
+                let before_row = before
+                    .iter()
+                    .find(|row| id_of(row, "_id").eq_ignore_ascii_case(&rec_id_str));
+                let Some(project_id) = project_of(&rec_id_str) else {
+                    continue;
+                };
+                if let Err(err) = move_postmortem_status_after_update(
+                    ctx,
+                    rec_id,
+                    &project_id,
+                    data,
+                    before_row,
+                    &mut statuses_by_project,
+                )
+                .await
+                {
+                    tracing::error!(
+                        incident_id = %rec_id,
+                        project_id = %project_id,
+                        error = %err,
+                        "Moving the postmortem's status failed in IncidentService.onUpdateSuccess"
+                    );
+                }
             }
         }
 

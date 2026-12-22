@@ -13,6 +13,15 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_oneuptime-sip-voice-gateway");
 
+fn command_with_clean_env() -> Command {
+    let mut command = Command::new(BINARY);
+    command.env_clear();
+    if let Some(profile_file) = std::env::var_os("LLVM_PROFILE_FILE") {
+        command.env("LLVM_PROFILE_FILE", profile_file);
+    }
+    command
+}
+
 fn free_port() -> Result<u16, Box<dyn std::error::Error>> {
     Ok(std::net::TcpListener::bind("127.0.0.1:0")?
         .local_addr()?
@@ -38,9 +47,8 @@ struct Gateway {
 
 impl Gateway {
     fn start(env: &[(&str, String)]) -> Result<Self, Box<dyn std::error::Error>> {
-        let mut command = Command::new(BINARY);
+        let mut command = command_with_clean_env();
         command
-            .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
@@ -110,9 +118,8 @@ fn get(port: u16, path: &str) -> Result<(u16, serde_json::Value), Box<dyn std::e
 }
 
 fn healthcheck(port: u16) -> Result<bool, Box<dyn std::error::Error>> {
-    Ok(Command::new(BINARY)
+    Ok(command_with_clean_env()
         .arg("healthcheck")
-        .env_clear()
         .env("PORT", port.to_string())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -226,10 +233,7 @@ fn starts_answers_its_health_check_registers_and_stops_on_sigterm() -> TestResul
 
 #[test]
 fn a_port_no_socket_takes_stops_it_at_start() -> TestResult {
-    let output = Command::new(BINARY)
-        .env_clear()
-        .env("PORT", "3500.5")
-        .output()?;
+    let output = command_with_clean_env().env("PORT", "3500.5").output()?;
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("PORT"), "{stderr}");

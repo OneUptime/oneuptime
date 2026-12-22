@@ -1160,6 +1160,30 @@ impl NotificationDataStore for PgNotificationDataStore {
         Ok(())
     }
 
+    async fn is_project_voicemail_detection_enabled(
+        &self,
+        project_id: &str,
+    ) -> Result<bool, DbError> {
+        let Ok(uuid) = parse_uuid(project_id) else {
+            return Ok(true);
+        };
+        let row = sqlx::query(
+            r#"
+            SELECT "detectVoicemailOnCalls"
+            FROM "Project"
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            LIMIT 1
+            "#,
+        )
+        .bind(uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(row
+            .and_then(|r| r.get::<Option<bool>, _>("detectVoicemailOnCalls"))
+            .unwrap_or(true))
+    }
+
     async fn set_sms_log_cost(
         &self,
         sms_log_id: &str,

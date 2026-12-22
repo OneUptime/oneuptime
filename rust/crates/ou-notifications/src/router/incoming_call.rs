@@ -784,7 +784,14 @@ impl IncomingCallStore for PgIncomingCallStore {
                 },
                 ..EmailSendOptions::default()
             };
-            let _ = mail.send(&email, &opts).await;
+            if let Err(err) = mail.send(&email, &opts).await {
+                tracing::warn!(
+                    error = %err,
+                    policy_id = %policy.id,
+                    user_id = %uid,
+                    "Failed to send unanswered incoming-call fallback notification email"
+                );
+            }
         }
     }
 

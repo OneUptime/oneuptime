@@ -126,13 +126,10 @@ fn is_healthcheck_status_ok(head: &str) -> bool {
     let Some(first_line) = head.lines().next() else {
         return false;
     };
-    let mut parts = first_line.split(' ');
-    let Some(version) = parts.next() else {
+    let Some((version, rest)) = first_line.split_once(' ') else {
         return false;
     };
-    let Some(code_str) = parts.next() else {
-        return false;
-    };
+    let code_str = rest.split(' ').next().unwrap_or_default();
     version.starts_with("HTTP/")
         && code_str.len() == 3
         && code_str.bytes().all(|b| b.is_ascii_digit())
@@ -230,18 +227,19 @@ mod tests {
         // Timeout when peer accepts TCP connection but never writes.
         let silent = TcpListener::bind("127.0.0.1:0").await?;
         let silent_port = silent.local_addr()?.port();
-        let _hold = tokio::spawn(async move {
+        let hold = tokio::spawn(async move {
             let _accepted = silent.accept().await;
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            tokio::time::sleep(Duration::from_millis(120)).await;
         });
         let err = healthcheck_at(
             &format!("127.0.0.1:{silent_port}"),
-            Duration::from_millis(50),
+            Duration::from_millis(40),
         )
         .await
         .err()
         .ok_or("expected timeout")?;
         assert!(err.contains("did not answer in time"), "{err}");
+        let _ = hold.await;
 
         // Invalid PORT env (> 65535) fails before connecting.
         let bad_port_env = EnvSource::from_pairs([("PORT", "70000")]);

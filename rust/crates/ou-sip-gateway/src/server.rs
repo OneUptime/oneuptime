@@ -7,6 +7,7 @@
 //!   POST /call     an outbound call, its keypad actions and its signed outcome
 
 use std::convert::Infallible;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -498,9 +499,14 @@ async fn route(
             ));
         };
         let sip = resolve_sip_config(state.config.default_sip.as_ref(), fields.get("sip"))?;
+        let from = truthy_string(fields.get("from"));
         let call_id =
             truthy_string(fields.get("callId")).unwrap_or_else(|| Uuid::new_v4().to_string());
-        if sip_endpoint_has_ctl(&sip) || contains_sip_ctl(&call_id) {
+        if sip_endpoint_has_ctl(&sip)
+            || contains_sip_ctl(&call_id)
+            || contains_sip_ctl(&to)
+            || from.as_deref().is_some_and(contains_sip_ctl)
+        {
             return Ok(error_response(
                 400,
                 "Invalid SIP parameter: control characters are not allowed.",
@@ -557,7 +563,7 @@ async fn route(
         let input = SipCallInput {
             call_id: Some(call_id.clone()),
             to,
-            from: truthy_string(fields.get("from")),
+            from,
             message,
             language: js::text_of(fields.get("language")),
             repeat_count: js::number_field(fields.get("repeatCount")),
@@ -659,11 +665,16 @@ async fn execute_call(
     Ok(result)
 }
 
-/// Returns whether any SIP endpoint field interpolated into SIP headers contains CR, LF, or NUL.
+/// Returns whether any SIP endpoint field interpolated into SIP headers or SDP contains
+/// CR, LF, or NUL, or whether a non-empty `local_ip` is not a valid IP address.
 fn sip_endpoint_has_ctl(sip: &SipEndpointConfig) -> bool {
     contains_sip_ctl(&sip.pbx_host)
         || sip.domain.as_deref().is_some_and(contains_sip_ctl)
         || sip.username.as_deref().is_some_and(contains_sip_ctl)
+        || sip.from_number.as_deref().is_some_and(contains_sip_ctl)
+        || sip.local_ip.as_deref().is_some_and(|ip| {
+            contains_sip_ctl(ip) || (!ip.is_empty() && ip.parse::<IpAddr>().is_err())
+        })
 }
 
 /// A signed, best-effort POST (`postCallback`).

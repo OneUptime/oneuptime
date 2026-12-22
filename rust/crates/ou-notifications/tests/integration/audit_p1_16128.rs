@@ -14,24 +14,25 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
 use aws_lc_rs::signature::{KeyPair, RsaKeyPair, RSA_PKCS1_SHA256};
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{header, Request, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
+use md5::{Digest as _, Md5};
 use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::microsoft_teams_reaction_notes::MicrosoftTeamsReactionNotes;
-use ou_notifications::router::alt_callbacks::AltProviderCallbackSecrets;
+use ou_notifications::router::alt_callbacks::{AltProviderCallbackSecrets, SinchVoiceAppSecret};
 use ou_notifications::router::{
     CacheKeypadReplayGuard, EmailEventSecrets, KeypadReplayGuard, NotificationRouterState,
 };
 use ou_notifications::teams::{
     BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud,
 };
-use ou_notifications::voice_sms::compute_twilio_signature;
+use ou_notifications::voice_sms::{compute_twilio_signature, TwilioClient};
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::TeamsAppCredentials;
 use serde_json::json;
@@ -40,7 +41,9 @@ use sqlx::{PgPool, Row};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
-use crate::router_support::{router, send, FakeProvider, TestResult};
+use crate::router_support::{
+    delete_with_headers, post_json, router, send, FakeProvider, TestAuthFixture, TestResult,
+};
 
 const BOT_APP_ID: &str = "11111111-2222-3333-4444-555555555555";
 const TEAMS_TENANT: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
@@ -805,5 +808,656 @@ async fn twilio_status_callbacks_return_500_when_primary_db_write_fails() -> Tes
         .await?;
     assert_eq!(row.get::<String, _>("status"), "Calling");
     assert_eq!(row.get::<i32, _>("version"), 1);
+    Ok(())
+}
+
+async fn seed_on_call_timeline(
+    pool: &PgPool,
+    project_id: Uuid,
+    user_id: Uuid,
+) -> Result<Uuid, sqlx::Error> {
+    let policy_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Primary', $3, NOW(), NOW(), 1)"#,
+    )
+    .bind(policy_id)
+    .bind(project_id)
+    .bind(format!("pol-{}", policy_id.simple()))
+    .execute(pool)
+    .await?;
+
+    let exec_log_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLog"
+           ("_id", "projectId", "onCallDutyPolicyId", "status", "statusMessage",
+            "userNotificationEventType", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, 'Executing', 'Executing policy', 'Incident Created', NOW(), NOW(), 1)"#,
+    )
+    .bind(exec_log_id)
+    .bind(project_id)
+    .bind(policy_id)
+    .execute(pool)
+    .await?;
+
+    let exec_tl_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline"
+           ("_id", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId",
+            "status", "statusMessage", "userNotificationEventType", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, 'Executing', 'Started', 'Incident Created', NOW(), NOW(), 1)"#,
+    )
+    .bind(exec_tl_id)
+    .bind(project_id)
+    .bind(policy_id)
+    .bind(exec_log_id)
+    .execute(pool)
+    .await?;
+
+    let user_log_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "UserOnCallLog"
+           ("_id", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId",
+            "onCallDutyPolicyExecutionLogTimelineId", "userId", "status", "statusMessage",
+            "userNotificationEventType", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, $5, $6, 'Executing', 'Notifying user', 'Incident Created', NOW(), NOW(), 1)"#,
+    )
+    .bind(user_log_id)
+    .bind(project_id)
+    .bind(policy_id)
+    .bind(exec_log_id)
+    .bind(exec_tl_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+
+    let timeline_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "UserOnCallLogTimeline"
+           ("_id", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId",
+            "onCallDutyPolicyExecutionLogTimelineId", "userNotificationLogId", "userId",
+            "status", "statusMessage", "isAcknowledged", "userNotificationEventType",
+            "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'Calling', 'Calling user', false, 'Incident Created', NOW(), NOW(), 1)"#,
+    )
+    .bind(timeline_id)
+    .bind(project_id)
+    .bind(policy_id)
+    .bind(exec_log_id)
+    .bind(exec_tl_id)
+    .bind(user_log_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+
+    Ok(timeline_id)
+}
+
+#[tokio::test]
+async fn twilio_dispatch_persists_sids_keeps_calling_status_builds_amd_url_and_dedupes_terminal_callbacks(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project_id, user_id) = seed_project_and_user(&pool).await?;
+    let timeline_id = seed_on_call_timeline(&pool, project_id, user_id).await?;
+
+    let sms_twilio =
+        FakeProvider::start(StatusCode::CREATED, r#"{"sid":"SM_16425_PERSISTED"}"#).await?;
+    let call_twilio =
+        FakeProvider::start(StatusCode::CREATED, r#"{"sid":"CA_16425_PERSISTED"}"#).await?;
+    let auth_token = "twilio-auth-token-16425";
+    let public_base = "https://oneuptime.example.com";
+
+    // 1. SMS dispatch persists `SmsLog.providerMessageId`.
+    let sms_app = router(
+        NotificationRouterState {
+            twilio_client: Some(Arc::new(TwilioClient::new(
+                "AC16425",
+                auth_token,
+                "+15550001000",
+                Some(sms_twilio.base_url.clone()),
+            ))),
+            twilio_webhook_auth_token: Some(auth_token.to_owned()),
+            twilio_public_base_url: public_base.to_owned(),
+            ..NotificationRouterState::default()
+        }
+        .with_pg_stores(pool.clone(), pg_service(&pool), None),
+    );
+    let sms_resp = post_json(
+        &sms_app,
+        "/sms/send",
+        &json!({
+            "projectId": project_id.to_string(),
+            "to": "+15551112222",
+            "message": "Alert SMS 16425"
+        }),
+    )
+    .await?;
+    assert_eq!(sms_resp.status, StatusCode::OK, "sms: {}", sms_resp.text());
+    let sms_row =
+        sqlx::query(r#"SELECT "providerMessageId", "status" FROM "SmsLog" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        sms_row
+            .get::<Option<String>, _>("providerMessageId")
+            .as_deref(),
+        Some("SM_16425_PERSISTED"),
+        "Twilio MessageSid must be persisted on SmsLog.providerMessageId"
+    );
+    assert_eq!(sms_row.get::<String, _>("status"), "Sent");
+
+    // 2. Call dispatch with `userOnCallLogTimelineId` persists `CallLog.providerCallId`,
+    //    keeps initial status `"Calling"` while status callback URL is configured, and
+    //    auto-builds `AsyncAmdStatusCallback` -> `/notification/call/amd-callback/{id}/{token}`.
+    let call_app = router(
+        NotificationRouterState {
+            twilio_client: Some(Arc::new(TwilioClient::new(
+                "AC16425",
+                auth_token,
+                "+15550001000",
+                Some(call_twilio.base_url.clone()),
+            ))),
+            twilio_webhook_auth_token: Some(auth_token.to_owned()),
+            twilio_public_base_url: public_base.to_owned(),
+            ..NotificationRouterState::default()
+        }
+        .with_pg_stores(pool.clone(), pg_service(&pool), None),
+    );
+    let call_resp = post_json(
+        &call_app,
+        "/call/make-call",
+        &json!({
+            "projectId": project_id.to_string(),
+            "userOnCallLogTimelineId": timeline_id.to_string(),
+            "to": "+15551113333",
+            "callRequest": {
+                "data": [{ "type": "Say", "message": "Production incident alert" }]
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(
+        call_resp.status,
+        StatusCode::OK,
+        "call: {}",
+        call_resp.text()
+    );
+
+    let call_row = sqlx::query(
+        r#"SELECT "_id", "providerCallId", "status", "statusCallbackToken", "version"
+           FROM "CallLog"
+           WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    let call_log_id: Uuid = call_row.get("_id");
+    let cb_token: String = call_row
+        .get::<Option<String>, _>("statusCallbackToken")
+        .ok_or("missing statusCallbackToken")?;
+    assert_eq!(
+        call_row
+            .get::<Option<String>, _>("providerCallId")
+            .as_deref(),
+        Some("CA_16425_PERSISTED"),
+        "Twilio CallSid must be persisted on CallLog.providerCallId"
+    );
+    assert_eq!(
+        call_row.get::<String, _>("status"),
+        "Calling",
+        "Twilio call with status callback URL must stay in Calling status until callback arrives"
+    );
+
+    let captured_call = call_twilio.single_request()?;
+    assert_eq!(
+        captured_call.form_value("AsyncAmd").as_deref(),
+        Some("true")
+    );
+    let amd_cb = captured_call
+        .form_value("AsyncAmdStatusCallback")
+        .ok_or("expected auto-built AsyncAmdStatusCallback")?;
+    assert!(
+        amd_cb.contains(&format!(
+            "{public_base}/notification/call/amd-callback/{call_log_id}/{cb_token}"
+        )),
+        "auto-built AMD callback URL mismatch: {amd_cb}"
+    );
+
+    // 3. First Twilio `completed` callback transitions `Calling` -> `Success`.
+    let status_path = format!("/api/notification/call/status-callback/{call_log_id}/{cb_token}");
+    let status_url =
+        format!("{public_base}/notification/call/status-callback/{call_log_id}/{cb_token}");
+    let mut completed_params = BTreeMap::new();
+    completed_params.insert("CallStatus".to_owned(), vec!["completed".to_owned()]);
+    let completed_sig = compute_twilio_signature(auth_token, &status_url, &completed_params);
+    let cb_ok = send(
+        &call_app,
+        Request::builder()
+            .method("POST")
+            .uri(&status_path)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header("x-twilio-signature", completed_sig)
+            .body(Body::from("CallStatus=completed"))?,
+    )
+    .await?;
+    assert_eq!(cb_ok.status, StatusCode::OK);
+    let after_complete = sqlx::query(r#"SELECT "status" FROM "CallLog" WHERE "_id" = $1"#)
+        .bind(call_log_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(after_complete.get::<String, _>("status"), "Success");
+
+    // 4. Duplicate status callback (`busy`) AND late AMD callback (`machine_start`) MUST NOT
+    //    overwrite terminal `"Success"`.
+    let mut busy_params = BTreeMap::new();
+    busy_params.insert("CallStatus".to_owned(), vec!["busy".to_owned()]);
+    let busy_sig = compute_twilio_signature(auth_token, &status_url, &busy_params);
+    let dup_cb = send(
+        &call_app,
+        Request::builder()
+            .method("POST")
+            .uri(&status_path)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header("x-twilio-signature", busy_sig)
+            .body(Body::from("CallStatus=busy"))?,
+    )
+    .await?;
+    assert_eq!(dup_cb.status, StatusCode::OK);
+
+    let amd_path = format!("/api/notification/call/amd-callback/{call_log_id}/{cb_token}");
+    let amd_url = format!("{public_base}/notification/call/amd-callback/{call_log_id}/{cb_token}");
+    let mut amd_params = BTreeMap::new();
+    amd_params.insert("AnsweredBy".to_owned(), vec!["machine_start".to_owned()]);
+    let amd_sig = compute_twilio_signature(auth_token, &amd_url, &amd_params);
+    let late_amd = send(
+        &call_app,
+        Request::builder()
+            .method("POST")
+            .uri(&amd_path)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header("x-twilio-signature", amd_sig)
+            .body(Body::from("AnsweredBy=machine_start"))?,
+    )
+    .await?;
+    assert_eq!(late_amd.status, StatusCode::OK);
+
+    let final_status: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "CallLog" WHERE "_id" = $1"#)
+            .bind(call_log_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        final_status, "Success",
+        "duplicate status and late AMD callbacks must never overwrite terminal Success"
+    );
+
+    // 5. When `Project.detectVoicemailOnCalls = false`, AMD callback is NOT attached.
+    sqlx::query(r#"UPDATE "Project" SET "detectVoicemailOnCalls" = false WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let no_amd_resp = post_json(
+        &call_app,
+        "/call/make-call",
+        &json!({
+            "projectId": project_id.to_string(),
+            "userOnCallLogTimelineId": timeline_id.to_string(),
+            "to": "+15551114444",
+            "callRequest": {
+                "data": [{ "type": "Say", "message": "No AMD expected" }]
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(no_amd_resp.status, StatusCode::OK);
+    let reqs = call_twilio.requests();
+    let second_call = reqs.get(1).ok_or("expected second call request")?;
+    assert!(
+        second_call.form_value("AsyncAmdStatusCallback").is_none(),
+        "AMD callback must not be sent when Project.detectVoicemailOnCalls is false"
+    );
+
+    // 6. Without a public base URL (no status callback URL), Twilio call immediately marks `Success`.
+    let no_cb_app = router(
+        NotificationRouterState {
+            twilio_client: Some(Arc::new(TwilioClient::new(
+                "AC16425",
+                auth_token,
+                "+15550001000",
+                Some(call_twilio.base_url.clone()),
+            ))),
+            twilio_public_base_url: String::new(),
+            ..NotificationRouterState::default()
+        }
+        .with_pg_stores(pool.clone(), pg_service(&pool), None),
+    );
+    let no_cb_resp = post_json(
+        &no_cb_app,
+        "/call/make-call",
+        &json!({
+            "projectId": project_id.to_string(),
+            "to": "+15551115555",
+            "callRequest": {
+                "data": [{ "type": "Say", "message": "No callback host" }]
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(no_cb_resp.status, StatusCode::OK);
+    let no_cb_status: String = sqlx::query_scalar(
+        r#"SELECT "status" FROM "CallLog" WHERE "projectId" = $1 AND "toNumber" = '+15551115555'"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(no_cb_status, "Success");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn phone_number_release_and_alt_dtmf_callbacks_propagate_errors_instead_of_swallowing(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let auth = TestAuthFixture::build()?;
+    let project_id = Uuid::parse_str(&auth.project_id)?;
+    let owner_id = Uuid::parse_str(&auth.owner_user_id)?;
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'ErrProp', $2, NOW(), NOW())"#,
+    )
+    .bind(project_id)
+    .bind(format!("errprop-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "slug", "isEmailVerified", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, true, NOW(), NOW())"#,
+    )
+    .bind(owner_id)
+    .bind(format!("owner-{}@errprop.test", owner_id.simple()))
+    .bind(format!("owner-{}", owner_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let config_id = Uuid::new_v4();
+    let policy_id = Uuid::new_v4();
+    let phone_row_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ProjectCallSMSConfig"
+           ("_id", "projectId", "name", "slug", "providerType", "usedFor",
+            "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Unconfigured Twilio', $3, 'Twilio', 'Calls and SMS', NOW(), NOW(), 1)"#,
+    )
+    .bind(config_id)
+    .bind(project_id)
+    .bind(format!("cfg-{}", config_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncomingCallPolicy"
+           ("_id", "projectId", "name", "slug", "projectCallSMSConfigId", "isEnabled",
+            "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Support Line', $3, $4, true, NOW(), NOW(), 1)"#,
+    )
+    .bind(policy_id)
+    .bind(project_id)
+    .bind(format!("icp-{}", policy_id.simple()))
+    .bind(config_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncomingCallPolicyPhoneNumber"
+           ("_id", "projectId", "incomingCallPolicyId", "projectCallSMSConfigId",
+            "phoneNumber", "callProviderPhoneNumberId", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, '+14155550199', 'PN_KEEP_16426', NOW(), NOW(), 1)"#,
+    )
+    .bind(phone_row_id)
+    .bind(project_id)
+    .bind(policy_id)
+    .bind(config_id)
+    .execute(&pool)
+    .await?;
+
+    let owner_headers_owned = auth.owner_headers();
+    let owner_headers: Vec<(&str, &str)> = owner_headers_owned
+        .iter()
+        .map(|(k, v)| (*k, v.as_str()))
+        .collect();
+
+    // 1. Releasing a policy phone number when Twilio config cannot be resolved MUST fail
+    //    and MUST NOT delete the DB row (preventing orphaned billed Twilio numbers).
+    let no_twilio_app = router(
+        NotificationRouterState::default()
+            .with_auth_resolver(Arc::clone(&auth.resolver) as _)
+            .with_pg_stores(pool.clone(), pg_service(&pool), None),
+    );
+    let fail_resolve = delete_with_headers(
+        &no_twilio_app,
+        &format!("/phone-number/release/{policy_id}"),
+        &owner_headers,
+    )
+    .await?;
+    assert_eq!(
+        fail_resolve.status,
+        StatusCode::BAD_REQUEST,
+        "missing Twilio credentials must fail phone release: {}",
+        fail_resolve.text()
+    );
+    let still_present: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncomingCallPolicyPhoneNumber" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(phone_row_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        still_present, 1,
+        "DB row must not be deleted when Twilio release config could not be resolved"
+    );
+
+    // 2. When Twilio release succeeds but the DB soft-delete fails, the handler MUST return 500.
+    let ok_twilio = FakeProvider::start(StatusCode::NO_CONTENT, "").await?;
+    sqlx::query(
+        r#"CREATE OR REPLACE FUNCTION fail_r2_t7_10_update() RETURNS trigger AS $$
+           BEGIN
+               RAISE EXCEPTION 'simulated db write failure';
+           END;
+           $$ LANGUAGE plpgsql;"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TRIGGER fail_icp_phone_update BEFORE UPDATE ON "IncomingCallPolicyPhoneNumber"
+           FOR EACH ROW EXECUTE FUNCTION fail_r2_t7_10_update();"#,
+    )
+    .execute(&pool)
+    .await?;
+    let db_fail_app = router(
+        NotificationRouterState {
+            twilio_client: Some(Arc::new(TwilioClient::new(
+                "AC16426",
+                "tok-16426",
+                "+15550001000",
+                Some(ok_twilio.base_url.clone()),
+            ))),
+            ..NotificationRouterState::default()
+        }
+        .with_auth_resolver(Arc::clone(&auth.resolver) as _)
+        .with_pg_stores(pool.clone(), pg_service(&pool), None),
+    );
+    let fail_delete = delete_with_headers(
+        &db_fail_app,
+        &format!("/phone-number/release/{policy_id}"),
+        &owner_headers,
+    )
+    .await?;
+    assert_eq!(
+        fail_delete.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "DB delete failure after Twilio release must return 500: {}",
+        fail_delete.text()
+    );
+
+    // 3. Azure ACS, Sinch PIE, and SIP Voice Gateway DTMF callbacks MUST return 500 when
+    //    `apply_on_call_keypad_digit` hits a DB failure (instead of swallowing and returning 200).
+    let timeline_id = seed_on_call_timeline(&pool, project_id, owner_id).await?;
+    sqlx::query(
+        r#"CREATE TRIGGER fail_timeline_keypad_update BEFORE UPDATE ON "UserOnCallLogTimeline"
+           FOR EACH ROW EXECUTE FUNCTION fail_r2_t7_10_update();"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let azure_call_id = Uuid::new_v4();
+    let sinch_call_id = Uuid::new_v4();
+    let sip_call_id = Uuid::new_v4();
+    for (cid, tok, prov, provider_call_id) in [
+        (
+            azure_call_id,
+            "tok-az-16426",
+            "AzureCommunicationServices",
+            None,
+        ),
+        (
+            sinch_call_id,
+            "tok-si-16426",
+            "Sinch",
+            Some("sinch-call-16426"),
+        ),
+        (sip_call_id, "tok-sip-16426", "SipVoiceGateway", None),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "CallLog"
+               ("_id", "projectId", "toNumber", "fromNumber", "callData", "status",
+                "statusCallbackToken", "userOnCallLogTimelineId", "providerType", "providerCallId",
+                "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, '+14155550188', '+15551230000', '{}'::jsonb, 'Calling', $3, $4, $5, $6, NOW(), NOW(), 1)"#,
+        )
+        .bind(cid)
+        .bind(project_id)
+        .bind(tok)
+        .bind(timeline_id)
+        .bind(prov)
+        .bind(provider_call_id)
+        .execute(&pool)
+        .await?;
+    }
+
+    let sinch_key = "sinch-app-key-16426";
+    let sinch_secret_b64 = BASE64_STANDARD.encode(b"sinch-secret-bytes-16426");
+    let sip_secret = "sip-gateway-secret-16426";
+    let mut cb_state =
+        NotificationRouterState::default().with_pg_stores(pool.clone(), pg_service(&pool), None);
+    cb_state
+        .alt_callback_secrets
+        .sinch_voice_apps
+        .push(SinchVoiceAppSecret {
+            application_key: sinch_key.to_owned(),
+            application_secret: sinch_secret_b64.clone(),
+            project_id: None,
+        });
+    cb_state
+        .alt_callback_secrets
+        .sip_gateway_secrets
+        .push(sip_secret.to_owned());
+    let cb_app = router(cb_state);
+
+    // 3a. Azure ACS RecognizeCompleted -> 500
+    let az_resp = send(
+        &cb_app,
+        Request::builder()
+            .method("POST")
+            .uri(format!(
+                "/api/notification/call/azure-acs-events/{azure_call_id}/tok-az-16426"
+            ))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!([{
+                    "type": "Microsoft.Communication.RecognizeCompleted",
+                    "data": { "recognizeResult": { "dtmfResult": { "tones": ["one"] } } }
+                }])
+                .to_string(),
+            ))?,
+    )
+    .await?;
+    assert_eq!(
+        az_resp.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Azure ACS DTMF DB error must return 500: {}",
+        az_resp.text()
+    );
+
+    // 3b. Sinch PIE -> 500
+    let sinch_path = "/api/notification/call/sinch-voice-callback";
+    let sinch_body = json!({
+        "event": "pie",
+        "callid": "sinch-call-16426",
+        "menuResult": { "type": "return", "value": "1" }
+    })
+    .to_string();
+    let sinch_ts = Utc::now().to_rfc3339();
+    let sinch_ct = "application/json";
+    let body_md5_b64 = BASE64_STANDARD.encode(Md5::digest(sinch_body.as_bytes()));
+    let sinch_str_to_sign =
+        format!("POST\n{body_md5_b64}\n{sinch_ct}\nx-timestamp:{sinch_ts}\n{sinch_path}");
+    let sinch_secret_bytes = BASE64_STANDARD.decode(&sinch_secret_b64)?;
+    let mut sinch_mac = Hmac::<Sha256>::new_from_slice(&sinch_secret_bytes)?;
+    sinch_mac.update(sinch_str_to_sign.as_bytes());
+    let sinch_sig = BASE64_STANDARD.encode(sinch_mac.finalize().into_bytes());
+    let sinch_resp = send(
+        &cb_app,
+        Request::builder()
+            .method("POST")
+            .uri(sinch_path)
+            .header(header::CONTENT_TYPE, sinch_ct)
+            .header("x-timestamp", &sinch_ts)
+            .header(
+                header::AUTHORIZATION,
+                format!("Application {sinch_key}:{sinch_sig}"),
+            )
+            .body(Body::from(sinch_body))?,
+    )
+    .await?;
+    assert_eq!(
+        sinch_resp.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Sinch PIE DTMF DB error must return 500: {}",
+        sinch_resp.text()
+    );
+
+    // 3c. SIP Voice Gateway DTMF -> 500
+    let sip_body = json!({
+        "status": "answered",
+        "dtmfDigit": "1"
+    })
+    .to_string();
+    let mut sip_mac = Hmac::<Sha256>::new_from_slice(sip_secret.as_bytes())?;
+    sip_mac.update(sip_body.as_bytes());
+    let sip_sig = format!("sha256={}", hex::encode(sip_mac.finalize().into_bytes()));
+    let sip_resp = send(
+        &cb_app,
+        Request::builder()
+            .method("POST")
+            .uri(format!(
+                "/api/notification/call/sip-status-callback/{sip_call_id}/tok-sip-16426"
+            ))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-oneuptime-signature", sip_sig)
+            .body(Body::from(sip_body))?,
+    )
+    .await?;
+    assert_eq!(
+        sip_resp.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "SIP Voice Gateway DTMF DB error must return 500: {}",
+        sip_resp.text()
+    );
+
     Ok(())
 }

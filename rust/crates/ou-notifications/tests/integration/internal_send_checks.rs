@@ -742,7 +742,7 @@ async fn a_message_on_the_server_s_account_is_paid_from_the_balance() -> TestRes
     );
     assert_eq!(
         server.call_logs().await?,
-        vec![("Success".to_string(), None, Some(7))]
+        vec![("Calling".to_string(), None, Some(7))]
     );
     // The Telegram message is logged sent, by Telegram's id, at its cost.
     assert_eq!(
