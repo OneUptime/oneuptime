@@ -465,15 +465,23 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
         json!("vector")
     );
 
-    let (st_lq_bad, _) = send_json(
+    let (st_lq_log, body_lq_log) = send_json(
         &router,
         Method::POST,
         "/loki/loki/api/v1/query",
         &hdrs,
-        Some(json!({"query": "{level=\"error\"}"})),
+        Some(json!({"query": "{level=\"error\"}", "limit": 10, "direction": "forward"})),
     )
     .await?;
-    assert_eq!(st_lq_bad, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        st_lq_log,
+        StatusCode::OK,
+        "instant log query: {body_lq_log}"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&body_lq_log)?["data"]["resultType"],
+        json!("streams")
+    );
 
     // 2. /loki/loki/api/v1/query_range (streams forward+backward AND metric matrix!)
     let (st_lqr_s, body_lqr_s) = send_json(
@@ -1186,7 +1194,7 @@ async fn compatible_reads_run_on_clickhouse_within_the_callers_services(
         ),
         (
             "/loki/loki/api/v1/query?query=count_over_time(%7Bjob%3D~%22.%2B%22%7D%5B5m%5D)",
-            json!([{"metric": {"detected_level": "error"}}]),
+            json!([{"metric": {"detected_level": "error", "job": "api"}}]),
         ),
         ("/loki/loki/api/v1/labels", json!(["detected_level", "job"])),
         ("/loki/loki/api/v1/label/job/values", json!(["api"])),
@@ -1553,7 +1561,7 @@ async fn compatible_reads_take_what_their_rows_and_parameters_hold(
         "/loki/loki/api/v1/series?match[]=%7Bjob%3D%22api%22%7D",
     )
     .await?;
-    assert_eq!(series["data"], json!([{"job": "api"}, {}]));
+    assert_eq!(series["data"], json!([{"job": "api"}]));
 
     // A ClickHouse failure is a server error Node cannot explain: its words,
     // which name the database and the query, stay in the log.
@@ -2651,42 +2659,21 @@ async fn promql_mutable_metrics_and_loki_pipelines_cover_all_branches(
         }
     });
 
-    for (q, instant_ok) in [
-        (
-            r#"{severity="ERROR"} |= "timeout" != "ok" |~ "lat.*" !~ "skip" | json | level="error" | level!="debug" | level=~"err.*" | level!~"skip""#,
-            false,
-        ),
-        (
-            r#"{severity!="DEBUG",service=~"api.*",env!~"dev"} | logfmt | level="warn" | line_format "{{.level}}: {{.msg}}""#,
-            false,
-        ),
-        (r#"rate({severity="ERROR"}[5m])"#, true),
-        (r#"count_over_time({severity="ERROR"}[5m])"#, true),
-        (r#"bytes_over_time({severity="ERROR"}[5m])"#, true),
-        (r#"bytes_rate({severity="ERROR"}[5m])"#, true),
-        (r#"sum by (severity) (rate({severity="ERROR"}[5m]))"#, true),
-        (
-            r#"avg without (env) (count_over_time({severity="ERROR"}[5m]))"#,
-            true,
-        ),
-        (r#"topk(5, count_over_time({severity="ERROR"}[5m]))"#, true),
-        (r#"bottomk(5, rate({severity="ERROR"}[5m]))"#, true),
-        (
-            r#"sum_over_time({severity="ERROR"} | json | unwrap latency [5m])"#,
-            true,
-        ),
-        (
-            r#"avg_over_time({severity="ERROR"} | logfmt | unwrap latency [5m])"#,
-            true,
-        ),
-        (
-            r#"min_over_time({severity="ERROR"} | json | unwrap latency [5m])"#,
-            true,
-        ),
-        (
-            r#"max_over_time({severity="ERROR"} | logfmt | unwrap latency [5m])"#,
-            true,
-        ),
+    for q in [
+        r#"{severity="ERROR"} |= "timeout" != "ok" |~ "lat.*" !~ "skip" | json | level="error" | level!="debug" | level=~"err.*" | level!~"skip""#,
+        r#"{severity!="DEBUG",service_name=~"api.*",env!~"dev"} | logfmt | level="warn" | line_format "{{.level}}: {{.msg}}""#,
+        r#"rate({severity="ERROR"}[5m])"#,
+        r#"count_over_time({severity="ERROR"}[5m])"#,
+        r#"bytes_over_time({severity="ERROR"}[5m])"#,
+        r#"bytes_rate({severity="ERROR"}[5m])"#,
+        r#"sum by (severity) (rate({severity="ERROR"}[5m]))"#,
+        r#"avg without (env) (count_over_time({severity="ERROR"}[5m]))"#,
+        r#"topk(5, count_over_time({severity="ERROR"}[5m]))"#,
+        r#"bottomk(5, rate({severity="ERROR"}[5m]))"#,
+        r#"sum_over_time({severity="ERROR"} | json | unwrap latency | __error__="" [5m])"#,
+        r#"avg_over_time({severity="ERROR"} | logfmt | unwrap latency | __error__="" [5m])"#,
+        r#"min_over_time({severity="ERROR"} | json | unwrap latency | __error__="" [5m])"#,
+        r#"max_over_time({severity="ERROR"} | logfmt | unwrap latency | __error__="" [5m])"#,
     ] {
         let (st_i, b_i) = send_json(
             &router,
@@ -2696,12 +2683,7 @@ async fn promql_mutable_metrics_and_loki_pipelines_cover_all_branches(
             None,
         )
         .await?;
-        let expected_i = if instant_ok {
-            StatusCode::OK
-        } else {
-            StatusCode::BAD_REQUEST
-        };
-        assert_eq!(st_i, expected_i, "loki instant {q}: {b_i}");
+        assert_eq!(st_i, StatusCode::OK, "loki instant {q}: {b_i}");
 
         let (st_r, b_r) = send_json(
             &router,
@@ -2993,12 +2975,13 @@ async fn loki_pipeline_stages_all_metric_fns_and_error_branches(
     assert_eq!(st_bad_match, StatusCode::BAD_REQUEST);
 
     // ClickHouse timeout -> 504 on slow-path metric query, and 500 on non-timeout CH failure
+    // (distinct `time` values bypass the cached success at 1700000010).
     mock.set_responder(|_| (500, TIMED_OUT.to_string()));
     let (st_to, _) = send_json(
         &router,
         Method::GET,
         &format!(
-            "/loki/loki/api/v1/query?query={}&time=1700000010",
+            "/loki/loki/api/v1/query?query={}&time=1700000020",
             pct(r#"sum_over_time({env="prod"} | json | unwrap latency [5m])"#)
         ),
         &hdrs,
@@ -3010,7 +2993,7 @@ async fn loki_pipeline_stages_all_metric_fns_and_error_branches(
     mock.set_responder(|_| (500, "boom".to_string()));
     for uri in [
         format!(
-            "/loki/loki/api/v1/query?query={}&time=1700000010",
+            "/loki/loki/api/v1/query?query={}&time=1700000030",
             pct(r#"sum_over_time({env="prod"} | json | unwrap latency [5m])"#)
         ),
         "/loki/loki/api/v1/labels?start=1699999700&end=1700000060".to_string(),
@@ -3424,6 +3407,257 @@ async fn r3_t6_06_promql_stale_markers_scalar_matrix_functions_at_subqueries_422
         after_first,
         "second identical query_range must hit CompatibleQueryAnswerCache without querying ClickHouse"
     );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn r3_t6_05_loki_otel_labels_detected_level_instant_logs_multi_match_and_full_logql(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_ch, ch_client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = uuid::Uuid::new_v4().to_string();
+    let now = Utc::now();
+    let base_secs = (now.timestamp() / 60) * 60 - 120;
+    let keep_ret = (now + chrono::Duration::days(30))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+
+    let fmt_ch = |secs: i64| -> Result<String, Box<dyn std::error::Error>> {
+        Ok(Utc
+            .timestamp_opt(secs, 0)
+            .single()
+            .ok_or("ts")?
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string())
+    };
+    let t0 = fmt_ch(base_secs)?;
+    let t1 = fmt_ch(base_secs + 10)?;
+    let t2 = fmt_ch(base_secs + 20)?;
+    let t3 = fmt_ch(base_secs + 30)?;
+
+    // Seed OTel logs with dotted `resource.service.name`, `http.method`, `severityText="WARNING"` + `severityNumber=13`,
+    // ANSI color escape sequences, JSON duration/bytes fields, and a malformed line to test `| __error__=""`.
+    let body_warn_err = "\x1b[31m{\"msg\":\"err timeout\",\"took\":\"1.2s\",\"size\":\"2KiB\",\"status\":503,\"debug\":\"secret\"}\x1b[0m";
+    let body_ok = "{\"msg\":\"ok done\",\"took\":\"200ms\",\"size\":\"512B\",\"status\":200}";
+    let body_bad_json = "fatal unparseable line";
+
+    ch_client
+        .execute(&format!(
+            "INSERT INTO `{}`.LogItemV3 \
+             (projectId, primaryEntityId, time, timeUnixNano, severityText, severityNumber, body, attributes, attributeKeys, retentionDate) VALUES \
+             ('{project_id}', 'svc-checkout', '{t0}', {}000000000, 'WARNING', 13, '{}', {{'resource.service.name': 'checkout', 'http.method': 'POST'}}, ['resource.service.name', 'http.method'], '{keep_ret}'), \
+             ('{project_id}', 'svc-checkout', '{t1}', {}000000000, 'INFO', 9, '{}', {{'resource.service.name': 'checkout', 'http.method': 'GET'}}, ['resource.service.name', 'http.method'], '{keep_ret}'), \
+             ('{project_id}', 'svc-checkout', '{t2}', {}000000000, 'ERROR', 17, '{}', {{'resource.service.name': 'checkout', 'http.method': 'POST'}}, ['resource.service.name', 'http.method'], '{keep_ret}'), \
+             ('{project_id}', 'svc-payments', '{t3}', {}000000000, 'CRITICAL', 0, 'fatal payment down', {{'resource.service.name': 'payments', 'http.method': 'POST'}}, ['resource.service.name', 'http.method'], '{keep_ret}')",
+            ch_client.database(),
+            base_secs,
+            body_warn_err.replace('\'', "\\'"),
+            base_secs + 10,
+            body_ok.replace('\'', "\\'"),
+            base_secs + 20,
+            body_bad_json,
+            base_secs + 30,
+        ))
+        .await?;
+
+    let state = Arc::new(ou_analytics_api::AnalyticsApiState::new(
+        ch_client.clone(),
+        Arc::new(common::HeaderCallers),
+    ));
+    let router = ou_analytics_api::analytics_router(state);
+    let hdrs = [
+        ("tenantid", project_id.as_str()),
+        ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
+        ("x-ou-permissions", "ProjectOwner"),
+    ];
+    let end_s = base_secs + 60;
+
+    // 1. `/labels` returns sanitized OTel label names (`service_name`, `http_method`, `detected_level`)!
+    let (st_lbl, body_lbl) = send_json(
+        &router,
+        Method::GET,
+        &format!("/loki/loki/api/v1/labels?end={end_s}&since=1h"),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_lbl, StatusCode::OK, "loki labels: {body_lbl}");
+    let lbls = serde_json::from_str::<Value>(&body_lbl)?["data"]
+        .as_array()
+        .cloned()
+        .ok_or("labels array")?;
+    assert!(lbls.contains(&json!("service_name")), "{body_lbl}");
+    assert!(lbls.contains(&json!("http_method")), "{body_lbl}");
+    assert!(lbls.contains(&json!("detected_level")), "{body_lbl}");
+    assert!(
+        !lbls.contains(&json!("resource.service.name")),
+        "raw dotted OTel keys must be sanitized: {body_lbl}"
+    );
+
+    // 2. `/label/service_name/values` and `/label/detected_level/values` resolve sanitized OTel + normalized levels!
+    let (st_sv, body_sv) = send_json(
+        &router,
+        Method::GET,
+        &format!("/loki/loki/api/v1/label/service_name/values?end={end_s}&since=1h"),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_sv, StatusCode::OK, "service_name values: {body_sv}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body_sv)?["data"],
+        json!(["checkout", "payments"])
+    );
+
+    let (st_lv, body_lv) = send_json(
+        &router,
+        Method::GET,
+        &format!("/loki/loki/api/v1/label/detected_level/values?end={end_s}&since=1h"),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_lv, StatusCode::OK, "detected_level values: {body_lv}");
+    let levels = serde_json::from_str::<Value>(&body_lv)?["data"]
+        .as_array()
+        .cloned()
+        .ok_or("levels array")?;
+    assert!(levels.contains(&json!("warn")), "{body_lv}");
+    assert!(levels.contains(&json!("error")), "{body_lv}");
+    assert!(levels.contains(&json!("critical")), "{body_lv}");
+
+    // 3. Instant log query on `/loki/loki/api/v1/query` AND `/query_range` with `{service_name="checkout", detected_level=~"warn|error"}` + `since=1h`!
+    for (uri, payload) in [
+        (
+            "/loki/loki/api/v1/query",
+            json!({
+                "query": r#"{service_name="checkout", detected_level=~"warn|error"}"#,
+                "time": end_s.to_string(),
+                "since": "1h",
+                "limit": 10,
+                "direction": "forward"
+            }),
+        ),
+        (
+            "/loki/loki/api/v1/query_range",
+            json!({
+                "query": r#"{service_name="checkout", detected_level=~"warn|error"}"#,
+                "end": end_s.to_string(),
+                "since": "1h",
+                "limit": 10,
+                "direction": "forward"
+            }),
+        ),
+    ] {
+        let (st, body) = send_json(&router, Method::POST, uri, &hdrs, Some(payload)).await?;
+        assert_eq!(st, StatusCode::OK, "{uri}: {body}");
+        let v: Value = serde_json::from_str(&body)?;
+        assert_eq!(v["data"]["resultType"], json!("streams"), "{uri}: {body}");
+        let streams = v["data"]["result"].as_array().ok_or("streams")?;
+        assert_eq!(streams.len(), 2, "expected warn and error streams: {body}");
+        assert!(streams
+            .iter()
+            .all(|s| s["stream"]["service_name"] == json!("checkout")));
+    }
+
+    // 4. Repeated `match[]` on `/series` via MultiParams returns BOTH checkout and payments!
+    let (st_ser, body_ser) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/loki/loki/api/v1/series?match%5B%5D=%7Bservice_name%3D%22checkout%22%2Cdetected_level%3D%22warn%22%7D&match%5B%5D=%7Bservice_name%3D%22payments%22%7D&end={end_s}&since=1h"
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_ser, StatusCode::OK, "series multi match[]: {body_ser}");
+    let ser_arr = serde_json::from_str::<Value>(&body_ser)?["data"]
+        .as_array()
+        .cloned()
+        .ok_or("series arr")?;
+    assert_eq!(
+        ser_arr.len(),
+        2,
+        "both match[] selectors must match: {body_ser}"
+    );
+
+    // 5. `or`-joined line filters + `| decolorize` + `| json` + typed duration/bytes/numeric label filters + `| drop` / `| keep`!
+    let (st_pipe, body_pipe) = send_json(
+        &router,
+        Method::POST,
+        "/loki/loki/api/v1/query_range",
+        &hdrs,
+        Some(json!({
+            "query": r#"{service_name="checkout"} |= "err" or "fatal" | decolorize | json | __error__="" | took > 500ms and size >= 1KiB and status >= 500 | drop debug | keep service_name, status"#,
+            "end": end_s.to_string(),
+            "since": "1h"
+        })),
+    )
+    .await?;
+    assert_eq!(st_pipe, StatusCode::OK, "rich pipeline: {body_pipe}");
+    let v_pipe: Value = serde_json::from_str(&body_pipe)?;
+    let p_streams = v_pipe["data"]["result"].as_array().ok_or("pipe streams")?;
+    assert_eq!(p_streams.len(), 1, "{body_pipe}");
+    assert_eq!(
+        p_streams[0]["stream"],
+        json!({"service_name": "checkout", "status": "503"})
+    );
+    let line_text = p_streams[0]["values"][0][1].as_str().unwrap_or("");
+    assert!(
+        !line_text.contains('\x1b'),
+        "decolorize must strip ANSI: {line_text:?}"
+    );
+
+    // 6. Binary metric expression: error ratio `sum(rate({service_name="checkout"} |= "err" [5m])) / sum(rate({service_name="checkout"}[5m]))` == 1/3!
+    let (st_ratio, body_ratio) = send_json(
+        &router,
+        Method::POST,
+        "/loki/loki/api/v1/query",
+        &hdrs,
+        Some(json!({
+            "query": r#"sum(rate({service_name="checkout"} |= "err" [5m])) / sum(rate({service_name="checkout"}[5m]))"#,
+            "time": end_s.to_string()
+        })),
+    )
+    .await?;
+    assert_eq!(st_ratio, StatusCode::OK, "binary metric expr: {body_ratio}");
+    let v_ratio: Value = serde_json::from_str(&body_ratio)?;
+    let ratio_val: f64 = v_ratio["data"]["result"][0]["value"][1]
+        .as_str()
+        .ok_or("ratio str")?
+        .parse()?;
+    assert!(
+        (ratio_val - (1.0 / 3.0)).abs() < 1e-6,
+        "expected 1/3 error ratio, got {ratio_val}: {body_ratio}"
+    );
+
+    // 7. Nested aggregation, `offset`, all 6 newly added range aggregations, and `| unwrap duration/bytes` + `| __error__=""`!
+    for q in [
+        r#"sum by (service_name) (avg by (service_name, detected_level) (count_over_time({service_name="checkout"}[5m])))"#,
+        r#"absent_over_time({service_name="nonexistent"}[5m])"#,
+        r#"first_over_time({service_name="checkout"} | decolorize | json | unwrap duration(took) | __error__="" [5m])"#,
+        r#"last_over_time({service_name="checkout"} | decolorize | json | unwrap bytes(size) | __error__="" [5m])"#,
+        r#"stddev_over_time({service_name="checkout"} | decolorize | json | unwrap duration(took) | __error__="" [5m])"#,
+        r#"stdvar_over_time({service_name="checkout"} | decolorize | json | unwrap duration(took) | __error__="" [5m])"#,
+        r#"quantile_over_time(0.5, {service_name="checkout"} | decolorize | json | unwrap duration(took) | __error__="" [5m])"#,
+        r#"count_over_time({service_name="checkout"}[5m] offset 0s)"#,
+    ] {
+        let (st, body) = send_json(
+            &router,
+            Method::POST,
+            "/loki/loki/api/v1/query",
+            &hdrs,
+            Some(json!({ "query": q, "time": end_s.to_string() })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "loki metric `{q}` failed: {body}");
+        let v: Value = serde_json::from_str(&body)?;
+        assert!(
+            !v["data"]["result"].as_array().is_none_or(Vec::is_empty),
+            "expected non-empty result for `{q}`: {body}"
+        );
+    }
 
     Ok(())
 }

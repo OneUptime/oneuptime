@@ -302,6 +302,10 @@ impl MultiParams {
         self.single.get(key)
     }
 
+    pub(super) fn match_raw(&self) -> &[String] {
+        &self.matches
+    }
+
     pub(super) fn match_selectors(&self) -> Result<Vec<VectorSelector>, &'static str> {
         let mut selectors = Vec::with_capacity(self.matches.len());
         for raw in &self.matches {
@@ -1266,8 +1270,12 @@ mod tests {
     }
 
     #[test]
-    fn logfmt_preserves_multibyte_utf8_and_loki_sliding_window_sums_full_range() {
-        let parsed = parse_logfmt_line(r#"msg="café 🚀 \"ok\"" user=日本語 count=7"#);
+    fn logfmt_preserves_multibyte_utf8_and_loki_sliding_window_sums_full_range(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let parsed: BTreeMap<String, String> =
+            parse_logfmt_pairs(r#"msg="café 🚀 \"ok\"" user=日本語 count=7"#)?
+                .into_iter()
+                .collect();
         assert_eq!(
             parsed.get("msg").map(String::as_str),
             Some("café 🚀 \"ok\"")
@@ -1285,6 +1293,7 @@ mod tests {
 
         let rates = evaluate_sliding_window_buckets(&buckets, &eval_ts, 300_000, 60_000, true);
         assert!((rates[0].value - (50.0 / 300.0)).abs() < 1e-12);
+        Ok(())
     }
 
     #[test]

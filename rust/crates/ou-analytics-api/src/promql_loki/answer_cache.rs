@@ -9,12 +9,14 @@ use serde_json::{json, Value};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CompatibleAnswerApi {
     Prometheus,
+    Loki,
 }
 
 impl CompatibleAnswerApi {
     const fn as_str(self) -> &'static str {
         match self {
             Self::Prometheus => "prometheus",
+            Self::Loki => "loki",
         }
     }
 }

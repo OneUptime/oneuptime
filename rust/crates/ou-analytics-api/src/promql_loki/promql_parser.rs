@@ -1122,10 +1122,6 @@ impl<'a> PromParser<'a> {
         text.parse::<f64>()
             .map_err(|_| format!("invalid numeric literal {text:?}"))
     }
-
-    pub(super) fn parse_number(&mut self) -> Result<PromExpr, String> {
-        Ok(PromExpr::Number(self.parse_number_f64()?))
-    }
 }
 
 impl VectorSelector {

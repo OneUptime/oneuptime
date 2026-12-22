@@ -10,7 +10,7 @@ pub use selector::{
     to_promql_label_name, to_promql_metric_name, EvalSeries, LabelMap, SamplePoint,
 };
 pub(in crate::promql_loki) use selector::{
-    append_promql_match_selectors_filter, append_promql_metric_name_filter,
+    append_label_op_sql, append_promql_match_selectors_filter, append_promql_metric_name_filter,
     compile_anchored_prom_regex, fetch_selector_series, fetch_selector_series_window,
     labels_signature, simple_regex_full_match, AggGroupMap, HistogramGroupMap, LogStreamMap,
     RawSeries,
@@ -56,7 +56,6 @@ pub(in crate::promql_loki) enum PromDataSource<'a> {
         project_id: &'a str,
         service_filter: &'a TelemetryServiceFilter,
     },
-    #[cfg(test)]
     InMemory(&'a BTreeMap<String, Vec<RawSeries>>),
 }
 
@@ -90,7 +89,6 @@ impl<'a> EvalContext<'a> {
         }
     }
 
-    #[cfg(test)]
     pub(in crate::promql_loki) fn in_memory(
         series: &'a BTreeMap<String, Vec<RawSeries>>,
         query_start_ms: i64,
@@ -137,7 +135,6 @@ impl<'a> EvalContext<'a> {
                 )
                 .await
             }
-            #[cfg(test)]
             PromDataSource::InMemory(map) => {
                 let key = selector.metric_name.as_deref().unwrap_or("");
                 Ok(map.get(key).cloned().unwrap_or_default())
