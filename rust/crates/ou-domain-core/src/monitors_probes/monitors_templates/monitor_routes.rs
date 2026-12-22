@@ -6,10 +6,9 @@ use super::super::*;
 // MonitorAPI Handlers
 // ============================================================================
 
-/// The project's monitor `monitor_id`, as `op` with `props` reaches it: the
-/// monitors table as Node's ORM asks it of the caller, then the monitor's
-/// labels. One the caller does not reach is refused with `NOT_THIS_PROJECTS_DATA_MESSAGE`
-/// (`#13942`), or `custom_not_found` when a route uses a specific 400 message.
+/// The project's monitor `monitor_id`, as `op` with `props` reaches it via
+/// `PgService` (evaluating label AND `Owned` scopes, `#16555`). One the caller
+/// does not reach is refused with `NOT_THIS_PROJECTS_DATA_MESSAGE` (`#13942`).
 pub(in super::super) async fn require_project_monitor(
     state: &CoreDomainState,
     props: &InteractionProps,
@@ -18,15 +17,35 @@ pub(in super::super) async fn require_project_monitor(
     monitor_id: &str,
 ) -> Result<MonitorRecord, DomainError> {
     check_model_permissions(&MONITOR, props, op)?;
-    state
+    let Some(m) = state
         .store
         .get_monitor(monitor_id)
         .await?
-        .filter(|m| {
-            m.project_id.eq_ignore_ascii_case(project_id)
-                && may_reach_record(&MONITOR, props, op, &m.label_ids)
-        })
-        .ok_or_else(|| DomainError::NotAuthorized(NOT_THIS_PROJECTS_DATA_MESSAGE.to_string()))
+        .filter(|m| m.project_id.eq_ignore_ascii_case(project_id))
+    else {
+        return Err(DomainError::NotAuthorized(
+            NOT_THIS_PROJECTS_DATA_MESSAGE.to_string(),
+        ));
+    };
+    let can_reach = caller_can_reach_record(
+        state,
+        props,
+        project_id,
+        RecordReachTarget {
+            table_name: "Monitor",
+            record_id: &m.id,
+            op,
+            fallback_model: &MONITOR,
+            fallback_label_ids: &m.label_ids,
+        },
+    )
+    .await?;
+    if !can_reach {
+        return Err(DomainError::NotAuthorized(
+            NOT_THIS_PROJECTS_DATA_MESSAGE.to_string(),
+        ));
+    }
+    Ok(m)
 }
 
 /// Same as [`require_project_monitor`] for `MonitorTemplateAPI` routes, which
@@ -39,22 +58,39 @@ pub(in super::super) async fn require_template_target_monitor(
     monitor_id: &str,
 ) -> Result<MonitorRecord, DomainError> {
     check_model_permissions(&MONITOR, props, op)?;
-    state
+    let Some(m) = state
         .store
         .get_monitor(monitor_id)
         .await?
-        .filter(|m| {
-            m.project_id.eq_ignore_ascii_case(project_id)
-                && may_reach_record(&MONITOR, props, op, &m.label_ids)
-        })
-        .ok_or_else(|| {
-            DomainError::BadData(MONITOR_TEMPLATE_MONITOR_UNREACHABLE_MESSAGE.to_string())
-        })
+        .filter(|m| m.project_id.eq_ignore_ascii_case(project_id))
+    else {
+        return Err(DomainError::BadData(
+            MONITOR_TEMPLATE_MONITOR_UNREACHABLE_MESSAGE.to_string(),
+        ));
+    };
+    let can_reach = caller_can_reach_record(
+        state,
+        props,
+        project_id,
+        RecordReachTarget {
+            table_name: "Monitor",
+            record_id: &m.id,
+            op,
+            fallback_model: &MONITOR,
+            fallback_label_ids: &m.label_ids,
+        },
+    )
+    .await?;
+    if !can_reach {
+        return Err(DomainError::BadData(
+            MONITOR_TEMPLATE_MONITOR_UNREACHABLE_MESSAGE.to_string(),
+        ));
+    }
+    Ok(m)
 }
 
 /// The project's monitor template `template_id`, as a read with `props`
-/// reaches it (Node's template routes read it with the caller's props and
-/// return 400 when unreachable or missing).
+/// reaches it via `PgService` (evaluating label AND `Owned` scopes, `#16555`).
 pub(in super::super) async fn require_project_template(
     state: &CoreDomainState,
     props: &InteractionProps,
@@ -63,15 +99,35 @@ pub(in super::super) async fn require_project_template(
 ) -> Result<MonitorTemplateRecord, DomainError> {
     let read = DatabaseRequestType::Read;
     check_model_permissions(&MONITOR_TEMPLATE, props, read)?;
-    state
+    let Some(t) = state
         .store
         .get_monitor_template(template_id)
         .await?
-        .filter(|t| {
-            t.project_id.eq_ignore_ascii_case(project_id)
-                && may_reach_record(&MONITOR_TEMPLATE, props, read, &t.label_ids)
-        })
-        .ok_or_else(|| DomainError::BadData(MONITOR_TEMPLATE_UNREACHABLE_MESSAGE.to_string()))
+        .filter(|t| t.project_id.eq_ignore_ascii_case(project_id))
+    else {
+        return Err(DomainError::BadData(
+            MONITOR_TEMPLATE_UNREACHABLE_MESSAGE.to_string(),
+        ));
+    };
+    let can_reach = caller_can_reach_record(
+        state,
+        props,
+        project_id,
+        RecordReachTarget {
+            table_name: "MonitorTemplate",
+            record_id: &t.id,
+            op: read,
+            fallback_model: &MONITOR_TEMPLATE,
+            fallback_label_ids: &t.label_ids,
+        },
+    )
+    .await?;
+    if !can_reach {
+        return Err(DomainError::BadData(
+            MONITOR_TEMPLATE_UNREACHABLE_MESSAGE.to_string(),
+        ));
+    }
+    Ok(t)
 }
 
 /// A person of the project who may `op` its monitors, as a change of their
@@ -150,12 +206,21 @@ pub(in super::super) async fn recommendation_coverage(
     let project_id = assert_tenant_scoped(&props)?;
     assert_member_may_read(&props, &project_id, &MONITOR, READ_MONITORS_REFUSED_MESSAGE)?;
     let questions = parse_recommendation_questions(&payload)?;
+    let reachable_ids = reachable_record_ids(
+        &state,
+        &props,
+        &project_id,
+        "Monitor",
+        DatabaseRequestType::Read,
+        None,
+    )
+    .await?;
     let monitors: Vec<MonitorRecord> = state
         .store
         .list_monitors_in_project(&project_id)
         .await?
         .into_iter()
-        .filter(|m| may_reach_record(&MONITOR, &props, DatabaseRequestType::Read, &m.label_ids))
+        .filter(|m| reachable_ids.allows_monitor(m, &props, DatabaseRequestType::Read))
         .collect();
     let covered = compute_recommendation_coverage(&questions, &monitors);
     Ok(no_cache_json(json!({ "covered": covered })))
@@ -172,12 +237,21 @@ pub(in super::super) async fn kubernetes_warning_events_monitors(
     let project_id = assert_tenant_scoped(&props)?;
     assert_member_may_read(&props, &project_id, &MONITOR, READ_MONITORS_REFUSED_MESSAGE)?;
     let cluster_identifier = parse_kubernetes_warning_events_request(&payload)?;
+    let reachable_ids = reachable_record_ids(
+        &state,
+        &props,
+        &project_id,
+        "Monitor",
+        DatabaseRequestType::Read,
+        None,
+    )
+    .await?;
     let reachable: Vec<MonitorRecord> = state
         .store
         .list_monitors_in_project(&project_id)
         .await?
         .into_iter()
-        .filter(|m| may_reach_record(&MONITOR, &props, DatabaseRequestType::Read, &m.label_ids))
+        .filter(|m| reachable_ids.allows_monitor(m, &props, DatabaseRequestType::Read))
         .collect();
     let matching: Vec<Value> =
         find_kubernetes_warning_events_monitors(reachable, &cluster_identifier)
@@ -198,12 +272,21 @@ pub(in super::super) async fn host_service_monitors(
     let project_id = assert_tenant_scoped(&props)?;
     assert_member_may_read(&props, &project_id, &MONITOR, READ_MONITORS_REFUSED_MESSAGE)?;
     let subject = parse_host_service_monitors_request(&payload)?;
+    let reachable_ids = reachable_record_ids(
+        &state,
+        &props,
+        &project_id,
+        "Monitor",
+        DatabaseRequestType::Read,
+        None,
+    )
+    .await?;
     let reachable: Vec<MonitorRecord> = state
         .store
         .list_monitors_in_project(&project_id)
         .await?
         .into_iter()
-        .filter(|m| may_reach_record(&MONITOR, &props, DatabaseRequestType::Read, &m.label_ids))
+        .filter(|m| reachable_ids.allows_monitor(m, &props, DatabaseRequestType::Read))
         .collect();
     let matches = find_monitors_watching_host_service(reachable, &subject);
     let statuses = if matches.is_empty() {
@@ -283,12 +366,30 @@ pub(in super::super) async fn list_telemetry(
         READ_MONITOR_PROBES_REFUSED_MESSAGE,
     )?;
     let monitor_ids = parse_list_telemetry_monitor_ids(&payload)?;
+    let reachable_ids = match reachable_record_ids(
+        &state,
+        &props,
+        &project_id,
+        "Monitor",
+        DatabaseRequestType::Read,
+        Some(&monitor_ids),
+    )
+    .await
+    {
+        Ok(ids) => ids,
+        Err(
+            DomainError::NotAuthorized(_)
+            | DomainError::Forbidden(_)
+            | DomainError::PaymentRequired(_),
+        ) => ReachableIds::Set(HashSet::new()),
+        Err(err) => return Err(err),
+    };
     let reachable: Vec<String> = {
         let mut allowed = Vec::with_capacity(monitor_ids.len());
         for mid in &monitor_ids {
             if let Some(m) = state.store.get_monitor(mid).await? {
                 if m.project_id.eq_ignore_ascii_case(&project_id)
-                    && may_reach_record(&MONITOR, &props, DatabaseRequestType::Read, &m.label_ids)
+                    && reachable_ids.allows_monitor(&m, &props, DatabaseRequestType::Read)
                 {
                     allowed.push(m.id);
                 }
@@ -472,13 +573,40 @@ pub(in super::super) async fn cloud_resource_suggestions(
     )?;
     let read = DatabaseRequestType::Read;
     // Node returns `{ suggestions: [] }` (200) when the monitor is missing, belongs to
-    // another project, or is hidden by label permissions (`#13942`, `#14075`).
-    let Some(monitor) = state.store.get_monitor(&mid).await?.filter(|m| {
-        m.project_id.eq_ignore_ascii_case(&project_id)
-            && may_reach_record(&MONITOR, &props, read, &m.label_ids)
-    }) else {
+    // another project, or is hidden by label or `Owned` permissions (`#13942`, `#14075`, `#16555`).
+    let Some(monitor) = state
+        .store
+        .get_monitor(&mid)
+        .await?
+        .filter(|m| m.project_id.eq_ignore_ascii_case(&project_id))
+    else {
         return Ok(no_cache_json(json!({ "suggestions": [] })));
     };
+    let can_reach = match caller_can_reach_record(
+        &state,
+        &props,
+        &project_id,
+        RecordReachTarget {
+            table_name: "Monitor",
+            record_id: &monitor.id,
+            op: read,
+            fallback_model: &MONITOR,
+            fallback_label_ids: &monitor.label_ids,
+        },
+    )
+    .await
+    {
+        Ok(allowed) => allowed,
+        Err(
+            DomainError::NotAuthorized(_)
+            | DomainError::Forbidden(_)
+            | DomainError::PaymentRequired(_),
+        ) => false,
+        Err(err) => return Err(err),
+    };
+    if !can_reach {
+        return Ok(no_cache_json(json!({ "suggestions": [] })));
+    }
     let hosts = extract_hosts_from_monitor_steps(monitor.monitor_steps.as_ref());
     let suggestions = state
         .store

@@ -4,6 +4,172 @@ use super::super::*;
 use super::monitor_routes::{assert_member_may_change_templates, require_project_template};
 use super::template_sync::{assert_can_delete_template_when_done, enqueue_run_template_changes};
 
+const TEMPLATE_CHANGE_NEEDS_USER_MESSAGE: &str = "Changing monitors' template acts as the person who asks for it, so it needs a person signed in to the project.";
+const MAX_MONITORS_PER_TEMPLATE_CHANGE: usize = 10_000;
+
+fn require_human_actor_id(props: &InteractionProps) -> Result<Uuid, DomainError> {
+    assert_authenticated_user(props)?;
+    props
+        .user_id
+        .as_deref()
+        .and_then(|raw| Uuid::parse_str(raw.trim()).ok())
+        .ok_or_else(|| DomainError::NotAuthorized(TEMPLATE_CHANGE_NEEDS_USER_MESSAGE.to_string()))
+}
+
+async fn persist_template_change_creator(
+    state: &CoreDomainState,
+    change_id: &str,
+    actor_user_id: Uuid,
+) -> Result<(), DomainError> {
+    let Some(pool) = state.store.pg_pool() else {
+        return Ok(());
+    };
+    let Ok(change_uuid) = Uuid::parse_str(change_id.trim()) else {
+        return Ok(());
+    };
+    sqlx::query(
+        r#"UPDATE "MonitorTemplateChange"
+           SET "createdByUserId" = $1,
+               "createdByActorType" = 'User'
+           WHERE "_id" = $2"#,
+    )
+    .bind(actor_user_id)
+    .bind(change_uuid)
+    .execute(pool)
+    .await
+    .map_err(|err| DomainError::Internal(format!("recording template change creator: {err}")))?;
+    Ok(())
+}
+
+async fn filter_monitor_ids_for_caller(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    op: DatabaseRequestType,
+    candidate_ids: Vec<String>,
+) -> Result<Vec<String>, DomainError> {
+    if candidate_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let reachable = match reachable_record_ids(
+        state,
+        props,
+        project_id,
+        "Monitor",
+        op,
+        Some(&candidate_ids),
+    )
+    .await
+    {
+        Ok(ids) => ids,
+        Err(
+            DomainError::NotAuthorized(_)
+            | DomainError::Forbidden(_)
+            | DomainError::PaymentRequired(_),
+        ) => ReachableIds::Set(HashSet::new()),
+        Err(err) => return Err(err),
+    };
+    match reachable {
+        ReachableIds::All => Ok(candidate_ids),
+        ReachableIds::Set(allowed) => Ok(candidate_ids
+            .into_iter()
+            .filter(|id| allowed.contains(&id.to_ascii_lowercase()))
+            .collect()),
+        ReachableIds::FallbackInMemory => {
+            let mut filtered = Vec::with_capacity(candidate_ids.len());
+            for mid in candidate_ids {
+                if let Some(m) = state.store.get_monitor(&mid).await? {
+                    if m.project_id.eq_ignore_ascii_case(project_id)
+                        && may_reach_record(&MONITOR, props, op, &m.label_ids)
+                    {
+                        filtered.push(mid);
+                    }
+                }
+            }
+            Ok(filtered)
+        }
+    }
+}
+
+async fn template_is_readable_or_deleted(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    template_id: &str,
+) -> Result<bool, DomainError> {
+    if template_id.trim().is_empty() || props.is_root || props.is_master_admin {
+        return Ok(true);
+    }
+    let Some(tpl) = state
+        .store
+        .get_monitor_template(template_id)
+        .await?
+        .filter(|t| t.project_id.eq_ignore_ascii_case(project_id))
+    else {
+        // Template already deleted; allow reading the historical change with filtered lines.
+        return Ok(true);
+    };
+    match caller_can_reach_record(
+        state,
+        props,
+        project_id,
+        RecordReachTarget {
+            table_name: "MonitorTemplate",
+            record_id: &tpl.id,
+            op: DatabaseRequestType::Read,
+            fallback_model: &MONITOR_TEMPLATE,
+            fallback_label_ids: &tpl.label_ids,
+        },
+    )
+    .await
+    {
+        Ok(allowed) => Ok(allowed),
+        Err(
+            DomainError::NotAuthorized(_)
+            | DomainError::Forbidden(_)
+            | DomainError::PaymentRequired(_),
+        ) => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+async fn filter_change_results_for_caller(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    change: &mut MonitorTemplateChangeRecord,
+) -> Result<(), DomainError> {
+    if props.is_root || props.is_master_admin || change.results.is_empty() {
+        return Ok(());
+    }
+    let line_ids: Vec<String> = change
+        .results
+        .iter()
+        .filter_map(|line| line.get("monitorId").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect();
+    if line_ids.is_empty() {
+        return Ok(());
+    }
+    let allowed: HashSet<String> = filter_monitor_ids_for_caller(
+        state,
+        props,
+        project_id,
+        DatabaseRequestType::Read,
+        line_ids,
+    )
+    .await?
+    .into_iter()
+    .map(|id| id.to_ascii_lowercase())
+    .collect();
+    change.results.retain(|line| {
+        line.get("monitorId")
+            .and_then(Value::as_str)
+            .is_some_and(|mid| allowed.contains(&mid.to_ascii_lowercase()))
+    });
+    Ok(())
+}
+
 pub(in super::super) async fn template_change_start(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -20,6 +186,7 @@ pub(in super::super) async fn template_change_start(
         DatabaseRequestType::Update,
         CHANGE_MONITORS_REFUSED_MESSAGE,
     )?;
+    let actor_user_id = require_human_actor_id(&props)?;
 
     let maybe_template_id = payload
         .get("monitorTemplateId")
@@ -72,6 +239,35 @@ pub(in super::super) async fn template_change_start(
             MOVE_AUTO_IMPORT_RULE_REFUSED_MESSAGE,
         )?;
         let rid = parse_uuid(raw_rule_id, AUTO_IMPORT_RULE_NOT_FOUND_MESSAGE)?;
+        if let Some(pool) = state.store.pg_pool() {
+            if let Some(rule_table) = find_table("NetworkDeviceAutoImportRule") {
+                if !props.is_root && !props.is_master_admin {
+                    let caller_props = enrich_props_for_project(pool, &props, &project_id).await?;
+                    let service = pg_service_for_monitors(&state, pool);
+                    let id_select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+                    let rule_uuid = Uuid::parse_str(&rid).map_err(|_| {
+                        DomainError::BadData(AUTO_IMPORT_RULE_NOT_FOUND_MESSAGE.to_string())
+                    })?;
+                    let updatable = service
+                        .find_one_updatable_by_id(rule_table, rule_uuid, &id_select, &caller_props)
+                        .await
+                        .map_err(|err| {
+                            if is_access_refusal(&err) {
+                                DomainError::NotAuthorized(
+                                    MOVE_AUTO_IMPORT_RULE_REFUSED_MESSAGE.to_string(),
+                                )
+                            } else {
+                                DomainError::from(err)
+                            }
+                        })?;
+                    if updatable.is_none() {
+                        return Err(DomainError::BadData(
+                            AUTO_IMPORT_RULE_NOT_FOUND_MESSAGE.to_string(),
+                        ));
+                    }
+                }
+            }
+        }
         let rule = state
             .store
             .get_auto_import_rule(&project_id, &rid)
@@ -122,7 +318,15 @@ pub(in super::super) async fn template_change_start(
             .store
             .list_monitors_for_auto_import_rule(&project_id, &rid)
             .await?;
-        let ids: Vec<String> = rule_monitors.into_iter().map(|m| m.id).collect();
+        let raw_ids: Vec<String> = rule_monitors.into_iter().map(|m| m.id).collect();
+        let ids = filter_monitor_ids_for_caller(
+            &state,
+            &props,
+            &project_id,
+            DatabaseRequestType::Read,
+            raw_ids,
+        )
+        .await?;
         (ids, Some(rule.id), Some(rule.name))
     } else {
         let ids: Vec<String> = if payload
@@ -130,20 +334,46 @@ pub(in super::super) async fn template_change_start(
             .and_then(Value::as_bool)
             .unwrap_or(false)
         {
-            tpl.as_ref()
+            let linked = tpl
+                .as_ref()
                 .map(|t| t.linked_monitor_ids.clone())
-                .unwrap_or_default()
+                .unwrap_or_default();
+            filter_monitor_ids_for_caller(
+                &state,
+                &props,
+                &project_id,
+                DatabaseRequestType::Read,
+                linked,
+            )
+            .await?
         } else if let Some(arr) = payload.get("monitorIds").and_then(Value::as_array) {
             let mut parsed = Vec::with_capacity(arr.len());
+            let mut seen = HashSet::new();
             for item in arr {
                 let s = item
                     .as_str()
                     .ok_or_else(|| DomainError::BadData("Invalid monitorId.".to_string()))?;
-                parsed.push(parse_uuid(s, "Invalid monitorId.")?);
+                let id = parse_uuid(s, "Invalid monitorId.")?;
+                if seen.insert(id.to_ascii_lowercase()) {
+                    parsed.push(id);
+                }
+            }
+            if parsed.len() > MAX_MONITORS_PER_TEMPLATE_CHANGE {
+                return Err(DomainError::BadData(format!(
+                    "One change takes at most {MAX_MONITORS_PER_TEMPLATE_CHANGE} monitors, and {} were selected. Narrow the list with a filter, change those, then change the rest.",
+                    parsed.len()
+                )));
             }
             parsed
         } else if let Some(ref t) = tpl {
-            t.linked_monitor_ids.clone()
+            filter_monitor_ids_for_caller(
+                &state,
+                &props,
+                &project_id,
+                DatabaseRequestType::Read,
+                t.linked_monitor_ids.clone(),
+            )
+            .await?
         } else {
             Vec::new()
         };
@@ -181,6 +411,7 @@ pub(in super::super) async fn template_change_start(
         .store
         .upsert_monitor_template_change(change.clone())
         .await?;
+    persist_template_change_creator(&state, &change.id, actor_user_id).await?;
     enqueue_run_template_changes(&state, &change.project_id, &change.id).await?;
     Ok(Json(json!({
         "change": serialize_template_change_view(&change, false),
@@ -205,12 +436,20 @@ pub(in super::super) async fn template_change_get(
         DatabaseRequestType::Read,
         SEE_TEMPLATE_CHANGES_REFUSED_MESSAGE,
     )?;
-    let change = state
+    let mut change = state
         .store
         .get_monitor_template_change(&cid)
         .await?
         .filter(|c| c.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::BadData(TEMPLATE_CHANGE_NOT_FOUND_MESSAGE.to_string()))?;
+    if !template_is_readable_or_deleted(&state, &props, &project_id, &change.monitor_template_id)
+        .await?
+    {
+        return Err(DomainError::BadData(
+            TEMPLATE_CHANGE_NOT_FOUND_MESSAGE.to_string(),
+        ));
+    }
+    filter_change_results_for_caller(&state, &props, &project_id, &mut change).await?;
     Ok(Json(json!({
         "change": serialize_template_change_view(&change, include_all),
     })))
@@ -231,18 +470,22 @@ pub(in super::super) async fn template_change_active_for_template(
         DatabaseRequestType::Read,
         SEE_TEMPLATE_CHANGES_REFUSED_MESSAGE,
     )?;
+    if !template_is_readable_or_deleted(&state, &props, &project_id, &tid).await? {
+        return Ok(Json(json!({ "changes": [] })));
+    }
     let changes = state
         .store
         .list_monitor_template_changes(&project_id)
         .await?;
-    let active: Vec<Value> = changes
-        .into_iter()
-        .filter(|c| {
-            c.monitor_template_id.eq_ignore_ascii_case(&tid)
-                && ACTIVE_TEMPLATE_CHANGE_STATUSES.contains(&c.status.as_str())
-        })
-        .map(|c| serialize_template_change_view(&c, false))
-        .collect();
+    let mut active = Vec::new();
+    for mut c in changes {
+        if c.monitor_template_id.eq_ignore_ascii_case(&tid)
+            && ACTIVE_TEMPLATE_CHANGE_STATUSES.contains(&c.status.as_str())
+        {
+            filter_change_results_for_caller(&state, &props, &project_id, &mut c).await?;
+            active.push(serialize_template_change_view(&c, false));
+        }
+    }
     Ok(Json(json!({ "changes": active })))
 }
 
@@ -263,11 +506,19 @@ pub(in super::super) async fn template_change_active_for_project(
         .store
         .list_monitor_template_changes(&project_id)
         .await?;
-    let active: Vec<Value> = changes
-        .into_iter()
-        .filter(|c| ACTIVE_TEMPLATE_CHANGE_STATUSES.contains(&c.status.as_str()))
-        .map(|c| serialize_template_change_view(&c, false))
-        .collect();
+    let mut active = Vec::new();
+    for mut c in changes {
+        if !ACTIVE_TEMPLATE_CHANGE_STATUSES.contains(&c.status.as_str()) {
+            continue;
+        }
+        if !template_is_readable_or_deleted(&state, &props, &project_id, &c.monitor_template_id)
+            .await?
+        {
+            continue;
+        }
+        filter_change_results_for_caller(&state, &props, &project_id, &mut c).await?;
+        active.push(serialize_template_change_view(&c, false));
+    }
     Ok(Json(json!({ "changes": active })))
 }
 
@@ -311,8 +562,16 @@ pub(in super::super) async fn template_change_auto_import_monitors(
         .store
         .list_monitors_for_auto_import_rule(&project_id, &rid)
         .await?;
+    let visible_ids = filter_monitor_ids_for_caller(
+        &state,
+        &props,
+        &project_id,
+        DatabaseRequestType::Read,
+        monitors.into_iter().map(|m| m.id).collect(),
+    )
+    .await?;
     let mut out = Map::new();
-    out.insert("count".to_string(), json!(monitors.len()));
+    out.insert("count".to_string(), json!(visible_ids.len()));
     if let Some(tid) = rule.monitor_template_id {
         out.insert("monitorTemplateId".to_string(), Value::String(tid));
     }
@@ -399,6 +658,7 @@ pub(in super::super) async fn template_change_retry(
         DatabaseRequestType::Update,
         CHANGE_MONITORS_REFUSED_MESSAGE,
     )?;
+    let actor_user_id = require_human_actor_id(&props)?;
     let earlier = state
         .store
         .get_monitor_template_change(&cid)
@@ -410,6 +670,15 @@ pub(in super::super) async fn template_change_retry(
             "This change is still running. Wait for it to finish, or stop it, then retry what it left."
                 .to_string(),
         ));
+    }
+    if !earlier.monitor_template_id.is_empty()
+        && state
+            .store
+            .get_monitor_template(&earlier.monitor_template_id)
+            .await?
+            .is_some()
+    {
+        require_project_template(&state, &props, &project_id, &earlier.monitor_template_id).await?;
     }
     if earlier.settings.delete_template_when_done && !earlier.monitor_template_id.is_empty() {
         assert_can_delete_template_when_done(
@@ -464,6 +733,7 @@ pub(in super::super) async fn template_change_retry(
         .store
         .upsert_monitor_template_change(retried.clone())
         .await?;
+    persist_template_change_creator(&state, &retried.id, actor_user_id).await?;
     enqueue_run_template_changes(&state, &retried.project_id, &retried.id).await?;
     Ok(Json(json!({
         "change": serialize_template_change_view(&retried, false),

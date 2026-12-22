@@ -7,9 +7,8 @@ use super::*;
 // ============================================================================
 
 /// The monitors of the project's monitor group `group_id`, the group read
-/// with `props` as Node's group routes read it: its table as the ORM asks
-/// it of the caller, then its labels. A group the caller does not reach is
-/// refused with 400 `"Monitor group not found."` (`#14075`).
+/// with `props` via `PgService` (evaluating label AND `Owned` scopes, `#16555`).
+/// A group the caller does not reach is refused with 400 `"Monitor group not found."` (`#14075`).
 pub(super) async fn require_monitor_group_monitors(
     state: &CoreDomainState,
     props: &InteractionProps,
@@ -18,15 +17,30 @@ pub(super) async fn require_monitor_group_monitors(
 ) -> Result<Vec<MonitorRecord>, DomainError> {
     let read = DatabaseRequestType::Read;
     check_model_permissions(&MONITOR_GROUP, props, read)?;
-    let group = state
+    let Some(group) = state
         .store
         .get_monitor_group(group_id)
         .await?
-        .filter(|g| {
-            g.project_id.eq_ignore_ascii_case(project_id)
-                && may_reach_record(&MONITOR_GROUP, props, read, &g.label_ids)
-        })
-        .ok_or_else(|| DomainError::BadData("Monitor group not found.".to_string()))?;
+        .filter(|g| g.project_id.eq_ignore_ascii_case(project_id))
+    else {
+        return Err(DomainError::BadData("Monitor group not found.".to_string()));
+    };
+    let can_reach = caller_can_reach_record(
+        state,
+        props,
+        project_id,
+        RecordReachTarget {
+            table_name: "MonitorGroup",
+            record_id: &group.id,
+            op: read,
+            fallback_model: &MONITOR_GROUP,
+            fallback_label_ids: &group.label_ids,
+        },
+    )
+    .await?;
+    if !can_reach {
+        return Err(DomainError::BadData("Monitor group not found.".to_string()));
+    }
     let mut out = Vec::new();
     for mid in &group.monitor_ids {
         if let Some(m) = state.store.get_monitor(mid).await? {
@@ -192,10 +206,24 @@ pub(super) async fn monitor_group_switch_monitoring(
     } else {
         ou_markdown::MarkdownText::default()
     };
+    let to_switch_ids: Vec<String> = to_switch.iter().map(|m| m.id.clone()).collect();
+    let reachable_updates = if to_switch.is_empty() {
+        ReachableIds::All
+    } else {
+        reachable_record_ids(
+            &state,
+            &props,
+            &project_id,
+            "Monitor",
+            update,
+            Some(&to_switch_ids),
+        )
+        .await?
+    };
     let switch_root_cause = monitoring_switch_root_cause_for(turn_off, switched_by.as_str());
     for mut m in to_switch
         .into_iter()
-        .filter(|m| may_reach_record(&MONITOR, &props, update, &m.label_ids))
+        .filter(|m| reachable_updates.allows_monitor(m, &props, update))
     {
         m.is_monitoring_off = turn_off;
         let monitor_id = m.id.clone();
