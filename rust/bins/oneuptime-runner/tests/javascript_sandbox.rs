@@ -742,3 +742,108 @@ async fn a_steps_children_are_killed_at_its_deadline_as_a_user_of_its_own() -> T
     }));
     Ok(())
 }
+
+/// Regression test for #16373 / #16483: `javascript-sandbox run` clears the caller's
+/// supplementary groups (`setgroups(0, NULL)`) before spawning `javascript-sandbox-step`.
+///
+/// Without `setgroups(0, NULL)`, any runner holding supplementary groups (such as Kubernetes
+/// `fsGroup`, `supplementalGroups`, or default Linux user groups) passes those groups to
+/// `javascript-sandbox-step`, causing `holds_only(identity)` to reject every step with exit 71.
+#[test]
+fn launcher_clears_callers_supplementary_groups_for_step() -> TestResult {
+    // 1. Even without root / sudo -n, running the real compiled `javascript-sandbox` binary
+    //    beside `javascript-sandbox-step` must fail with exit 71 (`NO_PRIVILEGE`) when
+    //    `setgroups(0, NULL)` is refused, never exit 70 or silent group inheritance.
+    let unpriv_dir = tempfile::Builder::new()
+        .prefix("ou-js-sandbox-unpriv-")
+        .tempdir()?;
+    for (src, name) in [
+        (LAUNCHER, "javascript-sandbox"),
+        (STEP_SIDE, "javascript-sandbox-step"),
+    ] {
+        let dst = unpriv_dir.path().join(name);
+        std::fs::copy(src, &dst)?;
+        std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o755))?;
+    }
+    let unpriv_uid = rustix_uid();
+    if unpriv_uid != 0 {
+        let unpriv_status = Command::new(unpriv_dir.path().join("javascript-sandbox"))
+            .args(["run", "64992", "/bin/true"])
+            .status()?;
+        assert_eq!(
+            unpriv_status.code(),
+            Some(ou_js_step_sandbox::exit::NO_PRIVILEGE.into()),
+            "unprivileged launcher must fail cleanly with NO_PRIVILEGE (71), got {unpriv_status}"
+        );
+    }
+
+    // 2. End-to-end setuid launcher -> step-side execution when root or `sudo -n` is available
+    //    (as on CI runners and inside the Runner container image), ensuring the caller holds
+    //    non-empty supplementary groups and verifying the step runs with exit 0 and empty
+    //    `Groups:` in `/proc/self/status`.
+    let Some(installed) = Installed::setuid()? else {
+        return Ok(());
+    };
+    let caller_status = ProcessStatus::of("self").ok_or("cannot read /proc/self/status")?;
+    let probe_script = "cat /proc/self/status | grep -E '^(Uid|Gid|Groups|NoNewPrivs|CapEff):'";
+    let output = if !caller_status.groups.is_empty() {
+        Command::new(installed.path("javascript-sandbox"))
+            .args(["run", "64993", "/bin/sh", "-c", probe_script])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir("/")
+            .output()?
+    } else if unpriv_uid == 0 {
+        // Running directly as root with no supplementary groups: use `setpriv` (if present)
+        // to attach a supplementary group before invoking the launcher so the clearing path
+        // is genuinely exercised.
+        let mut cmd = Command::new("setpriv");
+        cmd.args(["--reuid=0", "--regid=0", "--groups=100,200"])
+            .arg(installed.path("javascript-sandbox"))
+            .args(["run", "64993", "/bin/sh", "-c", probe_script])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir("/");
+        match cmd.output() {
+            Ok(out) => out,
+            Err(_) => Command::new(installed.path("javascript-sandbox"))
+                .args(["run", "64993", "/bin/sh", "-c", probe_script])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .current_dir("/")
+                .output()?,
+        }
+    } else {
+        Command::new(installed.path("javascript-sandbox"))
+            .args(["run", "64993", "/bin/sh", "-c", probe_script])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir("/")
+            .output()?
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "launcher -> step must succeed even with caller supplementary groups (stdout={stdout:?}, stderr={stderr:?})"
+    );
+    let child_status = ProcessStatus::parse(&stdout);
+    assert!(
+        child_status.is_only(64_993),
+        "step must hold only uid/gid 64993 and empty Groups:, got {child_status:?} from:\n{stdout}"
+    );
+    assert!(
+        child_status.groups.is_empty(),
+        "step must have empty supplementary groups, got {:?}",
+        child_status.groups
+    );
+    assert_eq!(child_status.no_new_privs, Some(true), "{child_status:?}");
+    assert_eq!(
+        child_status.effective_capabilities.as_deref(),
+        Some("0000000000000000"),
+        "{child_status:?}"
+    );
+    Ok(())
+}

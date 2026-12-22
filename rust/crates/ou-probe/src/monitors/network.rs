@@ -12,6 +12,7 @@ use crate::wire::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_http_kit::{classify_ip, AddressTier, SsrfPolicy};
 use rand::Rng;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -1383,6 +1384,118 @@ impl NetworkPathMonitor {
         self
     }
 
+    /// Runs a bounded path diagnostic against already-validated, pinned IP addresses without
+    /// performing any DNS lookup (closing TOCTOU DNS-rebinding SSRF on failed checks and
+    /// on-demand diagnostics).
+    pub async fn diagnose_pinned(
+        &self,
+        destination: &str,
+        pinned_ips: &[IpAddr],
+        run_traceroute: bool,
+        timeout: Duration,
+    ) -> NetworkPathTrace {
+        self.diagnose_pinned_with(
+            &self.traceroute_program,
+            destination,
+            pinned_ips,
+            run_traceroute,
+            timeout,
+        )
+        .await
+    }
+
+    async fn diagnose_pinned_with(
+        &self,
+        traceroute: &Path,
+        destination: &str,
+        pinned_ips: &[IpAddr],
+        run_traceroute: bool,
+        timeout: Duration,
+    ) -> NetworkPathTrace {
+        let _permit = if run_traceroute {
+            match self.concurrency_sem.try_acquire() {
+                Ok(p) => Some(p),
+                Err(_) => {
+                    ou_runtime::app_metrics::probe::TRACEROUTE_SKIPPED_COUNT.add(1.0, &[]);
+                    return NetworkPathTrace {
+                        dns_lookup: None,
+                        trace_route: Some(TraceRoute {
+                            hops: Vec::new(),
+                            destination_address: destination.to_string(),
+                            destination_host_name: None,
+                            is_complete: false,
+                            total_hops: 0,
+                            failed_hop: None,
+                            failure_message: Some(format!(
+                                "Network path trace skipped: probe reached its limit of {} concurrent traceroutes.",
+                                self.max_concurrent_traces
+                            )),
+                        }),
+                        timestamp: Utc::now(),
+                    };
+                }
+            }
+        } else {
+            self.concurrency_sem.acquire().await.ok()
+        };
+
+        // Order IPv4 before IPv6 (matching Debian traceroute DEFAULT_AF) and deduplicate.
+        let (ipv4, ipv6): (Vec<IpAddr>, Vec<IpAddr>) =
+            pinned_ips.iter().copied().partition(IpAddr::is_ipv4);
+        let mut ips: Vec<String> = Vec::new();
+        for ip in ipv4.into_iter().chain(ipv6) {
+            let s = ip.to_string();
+            if !ips.contains(&s) {
+                ips.push(s);
+            }
+        }
+
+        let dns_lookup = DnsLookupResult {
+            host_name: destination.to_string(),
+            is_success: !ips.is_empty(),
+            error_message: if ips.is_empty() {
+                Some("No permitted target addresses available".to_string())
+            } else {
+                None
+            },
+            resolved_addresses: ips,
+            resolved_in_ms: 0.0,
+        };
+
+        let trace_route = match dns_lookup.resolved_addresses.first() {
+            Some(dest_ip) if run_traceroute => {
+                let out = tokio::time::timeout(
+                    timeout,
+                    tokio::process::Command::new(traceroute)
+                        .arg("-n")
+                        .arg("-m")
+                        .arg("15")
+                        .arg("-w")
+                        .arg("1")
+                        .arg(dest_ip)
+                        .kill_on_drop(true)
+                        .output(),
+                )
+                .await;
+                match out {
+                    Ok(Ok(cmd_out)) => Some(parse_traceroute_output(
+                        &String::from_utf8_lossy(&cmd_out.stdout),
+                        dest_ip,
+                        Some(destination.to_string()),
+                    )),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+
+        NetworkPathTrace {
+            dns_lookup: Some(dns_lookup),
+            trace_route,
+            timestamp: Utc::now(),
+        }
+    }
+
     /// Runs a DNS lookup and optional traceroute diagnostic for `destination`.
     pub async fn diagnose(
         &self,
@@ -1520,6 +1633,28 @@ impl NetworkPathMonitor {
             dns_lookup: Some(dns_lookup),
             trace_route,
             timestamp: Utc::now(),
+        }
+    }
+}
+
+/// Redacts non-public intermediate traceroute hop addresses when private networks are
+/// disallowed (e.g. on global probes), preventing internal VPC/Kubernetes network topology
+/// disclosure while preserving hop timing and public hops.
+pub(crate) fn sanitize_trace_route_hops(trace: &mut TraceRoute, policy: &SsrfPolicy) {
+    if policy.allow_private_networks {
+        return;
+    }
+    for hop in &mut trace.hops {
+        let Some(ref raw_addr) = hop.address else {
+            continue;
+        };
+        let Ok(ip) = raw_addr.parse::<IpAddr>() else {
+            continue;
+        };
+        let allowlisted = policy.allowlist.iter().any(|entry| entry.matches_ip(ip));
+        if !allowlisted && classify_ip(ip) != AddressTier::Public {
+            hop.address = None;
+            hop.host_name = None;
         }
     }
 }

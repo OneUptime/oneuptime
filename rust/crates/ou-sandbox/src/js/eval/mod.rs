@@ -35,8 +35,8 @@ use crate::js::axios;
 use crate::js::builtins;
 use crate::js::date;
 use crate::js::heap::{
-    bump_nesting_epoch, JsArrayData, JsObjectData, ObjectProto, Shared, SharedCell, Tracked,
-    OBJECT_ENTRY_BYTES,
+    self, bump_nesting_epoch, ArrayBufferCell, JsArrayData, JsObjectData, MapCell, ObjectProto,
+    SetCell, Shared, SharedCell, Tracked, WeakMapCell, WeakSetCell, OBJECT_ENTRY_BYTES,
 };
 use crate::js::json;
 use crate::js::parser::{parse_param_list_str, parse_program};

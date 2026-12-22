@@ -144,10 +144,11 @@ impl Evaluator {
                     } else if prop == "byteOffset" {
                         Ok(JsValue::Number(0.0))
                     } else if prop == "buffer" {
-                        self.host.memory.ensure_room(b.len())?;
-                        Ok(JsValue::Native(NativeHandle::ArrayBuffer(Arc::new(
-                            Mutex::new(b.to_vec()),
-                        ))))
+                        self.host.memory.ensure_room(
+                            b.len().saturating_add(Tracked::<Vec<u8>>::HOLDER_BYTES),
+                        )?;
+                        let cell = self.alloc_array_buffer(b.to_vec())?;
+                        Ok(JsValue::Native(NativeHandle::ArrayBuffer(cell)))
                     } else if has_builtin_method(obj, prop) {
                         Ok(JsValue::Native(NativeHandle::value_method(
                             obj.clone(),
@@ -473,7 +474,7 @@ impl Evaluator {
                     if index < ta.length {
                         let mut bytes = ta.buffer.lock();
                         ta.kind
-                            .write_element(&mut bytes, ta.byte_offset, index, &value);
+                            .write_element(bytes.slice_mut(), ta.byte_offset, index, &value);
                     }
                     Ok(())
                 } else {

@@ -7,8 +7,8 @@ pub(super) use crate::http_bridge::{HttpBridgeResponse, SanitizedAxiosConfig};
 pub(super) use crate::js::ast::{ClassField, Param, Stmt};
 pub(super) use crate::js::date;
 pub(super) use crate::js::heap::{
-    self, JsArrayData, JsObjectData, ObjectProto, Shared, SharedCell, Tracked, BINDING_BYTES,
-    OBJECT_ENTRY_BYTES,
+    self, ArrayBufferCell, JsArrayData, JsObjectData, MapCell, ObjectProto, SetCell, Shared,
+    SharedCell, Tracked, WeakMapCell, WeakSetCell, BINDING_BYTES, OBJECT_ENTRY_BYTES,
 };
 pub(super) use crate::js::json;
 pub(super) use crate::js::regexp::JsRegExp;
@@ -283,8 +283,8 @@ impl TypedArrayKind {
 pub struct TypedArrayData {
     /// Element kind.
     pub kind: TypedArrayKind,
-    /// Shared underlying `ArrayBuffer` bytes.
-    pub buffer: Arc<Mutex<Vec<u8>>>,
+    /// Shared underlying tracked `ArrayBuffer` bytes.
+    pub buffer: ArrayBufferCell,
     /// Offset in bytes into `buffer`.
     pub byte_offset: usize,
     /// Number of elements in this view.
@@ -294,8 +294,8 @@ pub struct TypedArrayData {
 /// Backing view for a JavaScript `DataView`.
 #[derive(Debug)]
 pub struct DataViewData {
-    /// Shared underlying `ArrayBuffer` bytes.
-    pub buffer: Arc<Mutex<Vec<u8>>>,
+    /// Shared underlying tracked `ArrayBuffer` bytes.
+    pub buffer: ArrayBufferCell,
     /// Offset in bytes into `buffer`.
     pub byte_offset: usize,
     /// Byte length of this view.

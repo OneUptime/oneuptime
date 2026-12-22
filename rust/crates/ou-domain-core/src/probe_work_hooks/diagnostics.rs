@@ -14,8 +14,10 @@ use ou_db_pg::relation_id;
 use ou_db_pg::{
     find_table, CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, PgRow,
 };
+use ou_http_kit::{classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier};
 use ou_model_hooks::js;
 use serde_json::{json, Map, Value};
+use std::net::IpAddr;
 use std::sync::Arc;
 
 /// `NetworkDeviceDiagnosticType`, as the column stores it and the probe reads it.
@@ -317,21 +319,76 @@ async fn check_device_can_be_walked(
     Ok(())
 }
 
-/// `ProbeService.isProbeAttachableToProject`: a global probe, or one of the project's own.
-async fn is_probe_attachable(
+/// Refusal message when a diagnostic targets a restricted/private address through a global probe.
+pub const GLOBAL_PROBE_TARGET_NOT_ALLOWED_MESSAGE: &str =
+    "Global probes cannot run diagnostics against private, loopback, or cloud metadata addresses. Assign a private probe on that network instead.";
+
+/// Validates a `NetworkDeviceDiagnostic` target hostname when the assigned probe is a global probe.
+///
+/// Always refuses forbidden addresses/hostnames (loopback, link-local, IMDS, `localhost`,
+/// `metadata.google.internal`, `KUBERNETES_SERVICE_HOST`, multicast/reserved) on any global probe,
+/// and additionally refuses private-tier addresses/hostnames (RFC 1918, CGNAT, ULA,
+/// `*.cluster.local`, `*.svc`, single-label dotless names) when `is_billing_enabled` is true
+/// (multi-tenant cloud global probes where `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` is always false).
+pub fn validate_global_probe_diagnostic_host(
+    hostname: &str,
+    is_billing_enabled: bool,
+) -> Result<(), &'static str> {
+    let bare = hostname
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    if bare.is_empty() {
+        return Ok(());
+    }
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        return match classify_ip(ip) {
+            AddressTier::Public => Ok(()),
+            AddressTier::Private if !is_billing_enabled => Ok(()),
+            AddressTier::Private | AddressTier::Forbidden => {
+                Err(GLOBAL_PROBE_TARGET_NOT_ALLOWED_MESSAGE)
+            }
+        };
+    }
+    if is_forbidden_hostname(bare) {
+        return Err(GLOBAL_PROBE_TARGET_NOT_ALLOWED_MESSAGE);
+    }
+    if is_billing_enabled && is_private_hostname(bare) {
+        return Err(GLOBAL_PROBE_TARGET_NOT_ALLOWED_MESSAGE);
+    }
+    Ok(())
+}
+
+/// `ProbeService.isProbeAttachableToProject`: returns `Some(is_global_probe)` when `probe` is
+/// either a global probe or belongs to `project`, and `None` otherwise.
+async fn find_attachable_probe_is_global(
     ctx: HookContext<'_>,
     probe: &str,
     project: &str,
-) -> Result<bool, DbError> {
-    for query in [
+) -> Result<Option<bool>, DbError> {
+    if find_one(
+        ctx,
+        "Probe",
         json!({ "_id": probe, "isGlobalProbe": true }),
-        json!({ "_id": probe, "isGlobalProbe": false, "projectId": project }),
-    ] {
-        if find_one(ctx, "Probe", query, &["_id"]).await?.is_some() {
-            return Ok(true);
-        }
+        &["_id"],
+    )
+    .await?
+    .is_some()
+    {
+        return Ok(Some(true));
     }
-    Ok(false)
+    if find_one(
+        ctx,
+        "Probe",
+        json!({ "_id": probe, "isGlobalProbe": false, "projectId": project }),
+        &["_id"],
+    )
+    .await?
+    .is_some()
+    {
+        return Ok(Some(false));
+    }
+    Ok(None)
 }
 
 /// The hooks of `NetworkDeviceDiagnostic`.
@@ -432,14 +489,27 @@ impl ModelHooks for NetworkDeviceDiagnosticHooks {
             })?;
         // A probe the caller names arrives from the browser and would read the device's
         // hostname: it must be one the project may use, failing closed without a project.
-        if let Some(named_probe) = &named_probe {
-            let attachable = match &project {
-                Some(project) => is_probe_attachable(ctx, named_probe, project).await?,
-                None => false,
-            };
-            if !attachable {
-                return Err(DbError::BadData(PROBE_NOT_ATTACHABLE_MESSAGE.to_string()));
+        let is_global_probe = if let Some(named_probe) = &named_probe {
+            match &project {
+                Some(project) => find_attachable_probe_is_global(ctx, named_probe, project)
+                    .await?
+                    .ok_or_else(|| DbError::BadData(PROBE_NOT_ATTACHABLE_MESSAGE.to_string()))?,
+                None => return Err(DbError::BadData(PROBE_NOT_ATTACHABLE_MESSAGE.to_string())),
             }
+        } else {
+            find_one(
+                ctx,
+                "Probe",
+                json!({ "_id": &probe }),
+                &["_id", "isGlobalProbe"],
+            )
+            .await?
+            .and_then(|row| row.get("isGlobalProbe").and_then(Value::as_bool))
+            .unwrap_or(false)
+        };
+        if is_global_probe {
+            validate_global_probe_diagnostic_host(&hostname, ctx.service.rbac().is_billing_enabled)
+                .map_err(|message| DbError::BadData(message.to_string()))?;
         }
         if is_walk {
             check_device_can_be_walked(ctx, &device_id, &device).await?;
@@ -560,5 +630,66 @@ mod tests {
         assert!(has_usable_credentials(&carrier(
             json!({ "snmpVersion": "v3", "snmpV3Auth": { "username": "ops" } })
         )));
+    }
+
+    #[test]
+    fn global_probe_diagnostic_host_refuses_forbidden_and_cloud_private_targets() {
+        // Forbidden targets are always refused on global probes (self-hosted and cloud alike).
+        for host in [
+            "127.0.0.1",
+            "::1",
+            "[::1]",
+            "169.254.169.254",
+            "::ffff:169.254.169.254",
+            "::ffff:127.0.0.1",
+            "100.100.100.200",
+            "168.63.129.16",
+            "0.0.0.0",
+            "fe80::1",
+            "localhost",
+            "metadata.google.internal",
+            "host.docker.internal",
+        ] {
+            assert_eq!(
+                validate_global_probe_diagnostic_host(host, false),
+                Err(GLOBAL_PROBE_TARGET_NOT_ALLOWED_MESSAGE),
+                "self-hosted global probe must refuse forbidden host {host}"
+            );
+            assert_eq!(
+                validate_global_probe_diagnostic_host(host, true),
+                Err(GLOBAL_PROBE_TARGET_NOT_ALLOWED_MESSAGE),
+                "cloud global probe must refuse forbidden host {host}"
+            );
+        }
+
+        // Private targets are refused on multi-tenant cloud global probes (billing_enabled=true)
+        // while deferred to the probe's PROBE_ALLOW_PRIVATE_NETWORK_MONITORS policy on self-hosted.
+        for host in [
+            "10.0.0.5",
+            "172.16.0.1",
+            "192.168.1.1",
+            "100.64.0.1",
+            "fc00::1",
+            "kubernetes.default.svc.cluster.local",
+            "redis.svc",
+            "oneuptime-postgresql",
+        ] {
+            assert_eq!(
+                validate_global_probe_diagnostic_host(host, true),
+                Err(GLOBAL_PROBE_TARGET_NOT_ALLOWED_MESSAGE),
+                "cloud global probe must refuse private host {host}"
+            );
+            assert_eq!(
+                validate_global_probe_diagnostic_host(host, false),
+                Ok(()),
+                "self-hosted global probe defers private host {host} to probe-side SSRF policy"
+            );
+        }
+
+        // Public targets pass.
+        for host in ["8.8.8.8", "93.184.216.34", "router.example.com"] {
+            assert_eq!(validate_global_probe_diagnostic_host(host, true), Ok(()));
+            assert_eq!(validate_global_probe_diagnostic_host(host, false), Ok(()));
+        }
     }
 }

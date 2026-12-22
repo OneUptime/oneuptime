@@ -44,11 +44,19 @@ pub fn bump_nesting_epoch() {
     NESTING_EPOCH.fetch_add(1, Ordering::Relaxed);
 }
 
+/// Insertion-ordered `(key, value)` backing vector for an ES6 `Map`.
+pub type MapEntries = Vec<(JsValue, JsValue)>;
+/// Backing vector for an ES6 `WeakMap` keyed by heap object identity address.
+pub type WeakMapEntries = Vec<(usize, JsValue)>;
+
 #[derive(Debug)]
 enum TrackedCell {
     Array(Weak<Mutex<Tracked<JsArrayData>>>),
     Object(Weak<Mutex<Tracked<JsObjectData>>>),
     Promise(Weak<Mutex<PromiseState>>),
+    Map(Weak<Mutex<Tracked<MapEntries>>>),
+    Set(Weak<Mutex<Tracked<Vec<JsValue>>>>),
+    WeakMap(Weak<Mutex<Tracked<WeakMapEntries>>>),
 }
 
 impl TrackedCell {
@@ -57,6 +65,9 @@ impl TrackedCell {
             Self::Array(w) => w.strong_count() > 0,
             Self::Object(w) => w.strong_count() > 0,
             Self::Promise(w) => w.strong_count() > 0,
+            Self::Map(w) => w.strong_count() > 0,
+            Self::Set(w) => w.strong_count() > 0,
+            Self::WeakMap(w) => w.strong_count() > 0,
         }
     }
 
@@ -88,6 +99,30 @@ impl TrackedCell {
                     drop(dropped);
                 }
             }
+            Self::Map(w) => {
+                if let Some(arc) = w.upgrade() {
+                    let mut guard = arc.lock();
+                    let dropped = guard.edit(std::mem::take);
+                    drop(guard);
+                    drop(dropped);
+                }
+            }
+            Self::Set(w) => {
+                if let Some(arc) = w.upgrade() {
+                    let mut guard = arc.lock();
+                    let dropped = guard.edit(std::mem::take);
+                    drop(guard);
+                    drop(dropped);
+                }
+            }
+            Self::WeakMap(w) => {
+                if let Some(arc) = w.upgrade() {
+                    let mut guard = arc.lock();
+                    let dropped = guard.edit(std::mem::take);
+                    drop(guard);
+                    drop(dropped);
+                }
+            }
         }
     }
 }
@@ -110,6 +145,53 @@ fn register_cell(cell: TrackedCell) {
         }
         cells.push(cell);
     });
+}
+
+/// Tracked shared backing storage for a JavaScript `ArrayBuffer` (and `TypedArray` / `DataView`).
+pub type ArrayBufferCell = Arc<Mutex<Tracked<Vec<u8>>>>;
+
+/// Tracked shared backing storage for an ES6 `Map`, registered for cycle-breaking at teardown.
+pub type MapCell = Arc<Mutex<Tracked<MapEntries>>>;
+
+/// Tracked shared backing storage for an ES6 `Set`, registered for cycle-breaking at teardown.
+pub type SetCell = Arc<Mutex<Tracked<Vec<JsValue>>>>;
+
+/// Tracked shared backing storage for an ES6 `WeakMap`, registered for cycle-breaking at teardown.
+pub type WeakMapCell = Arc<Mutex<Tracked<WeakMapEntries>>>;
+
+/// Tracked shared backing storage for an ES6 `WeakSet`.
+pub type WeakSetCell = Arc<Mutex<Tracked<Vec<usize>>>>;
+
+/// Allocates a tracked `ArrayBuffer` backing cell whose bytes are charged to the active
+/// [`MemoryTracker`] and released automatically when the last view drops.
+pub fn new_array_buffer(bytes: Vec<u8>) -> ArrayBufferCell {
+    Arc::new(Mutex::new(Tracked::new(bytes)))
+}
+
+/// Allocates a tracked `Map` cell and registers it for reference-cycle teardown.
+pub fn new_map_cell(entries: Vec<(JsValue, JsValue)>) -> MapCell {
+    let arc = Arc::new(Mutex::new(Tracked::new(entries)));
+    register_cell(TrackedCell::Map(Arc::downgrade(&arc)));
+    arc
+}
+
+/// Allocates a tracked `Set` cell and registers it for reference-cycle teardown.
+pub fn new_set_cell(values: Vec<JsValue>) -> SetCell {
+    let arc = Arc::new(Mutex::new(Tracked::new(values)));
+    register_cell(TrackedCell::Set(Arc::downgrade(&arc)));
+    arc
+}
+
+/// Allocates a tracked `WeakMap` cell and registers it for reference-cycle teardown.
+pub fn new_weak_map_cell(entries: Vec<(usize, JsValue)>) -> WeakMapCell {
+    let arc = Arc::new(Mutex::new(Tracked::new(entries)));
+    register_cell(TrackedCell::WeakMap(Arc::downgrade(&arc)));
+    arc
+}
+
+/// Allocates a tracked `WeakSet` cell.
+pub fn new_weak_set_cell(values: Vec<usize>) -> WeakSetCell {
+    Arc::new(Mutex::new(Tracked::new(values)))
 }
 
 /// Registers a promise cell on the current thread so any reference cycle
@@ -225,6 +307,26 @@ impl Footprint for Vec<u8> {
 impl Footprint for Vec<JsValue> {
     fn footprint(&self) -> usize {
         self.capacity().saturating_mul(size_of::<JsValue>())
+    }
+}
+
+impl Footprint for Vec<(JsValue, JsValue)> {
+    fn footprint(&self) -> usize {
+        self.capacity()
+            .saturating_mul(size_of::<(JsValue, JsValue)>())
+    }
+}
+
+impl Footprint for Vec<(usize, JsValue)> {
+    fn footprint(&self) -> usize {
+        self.capacity()
+            .saturating_mul(size_of::<(usize, JsValue)>())
+    }
+}
+
+impl Footprint for Vec<usize> {
+    fn footprint(&self) -> usize {
+        self.capacity().saturating_mul(size_of::<usize>())
     }
 }
 
@@ -819,6 +921,13 @@ fn is_container(value: &JsValue) -> bool {
     matches!(value, JsValue::Array(_) | JsValue::Object(_))
 }
 
+impl Tracked<Vec<u8>> {
+    /// Mutable byte slice for fixed-size in-place updates (cannot reallocate or change footprint).
+    pub fn slice_mut(&mut self) -> &mut [u8] {
+        self.value.as_mut_slice()
+    }
+}
+
 impl Tracked<JsObjectData> {
     /// Mutable reference to an own property value (used for in-place string `+=`).
     pub fn entry_mut(&mut self, key: &str) -> Option<&mut JsValue> {
@@ -1027,6 +1136,7 @@ impl<T: Footprint + fmt::Debug> fmt::Debug for SharedCell<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::js::value::NativeHandle;
 
     #[test]
     fn a_tracked_payload_prints_as_its_value() {
@@ -1092,5 +1202,58 @@ mod tests {
         assert!(format!("{cell:?}").contains("JsObjectData"));
         let _guard = cell.lock();
         assert_eq!(format!("{cell:?}"), "[Circular]");
+    }
+
+    #[test]
+    fn tracker_scope_breaks_cyclic_map_set_and_weak_map_cells_and_releases_buffers() {
+        let tracker = Arc::new(MemoryTracker::new(8 * 1024 * 1024));
+        let (weak_map, weak_set, weak_wm, weak_buf) = {
+            let _scope = track_on_this_thread(Arc::clone(&tracker));
+            let buf = new_array_buffer(vec![0u8; 1024 * 1024]);
+            let map = new_map_cell(Vec::new());
+            let set = new_set_cell(Vec::new());
+            let wm = new_weak_map_cell(Vec::new());
+
+            let map_val = JsValue::Native(NativeHandle::Map(Arc::clone(&map)));
+            let set_val = JsValue::Native(NativeHandle::Set(Arc::clone(&set)));
+            let wm_val = JsValue::Native(NativeHandle::WeakMap(Arc::clone(&wm)));
+            let buf_val = JsValue::Native(NativeHandle::ArrayBuffer(Arc::clone(&buf)));
+
+            map.lock().edit(|e| {
+                e.push((JsValue::string("self"), map_val.clone()));
+                e.push((JsValue::string("buf"), buf_val.clone()));
+            });
+            set.lock().edit(|v| {
+                v.push(set_val.clone());
+                v.push(map_val.clone());
+            });
+            let wm_addr = Arc::as_ptr(&wm) as usize;
+            wm.lock().edit(|e| {
+                e.push((wm_addr, wm_val.clone()));
+                e.push((wm_addr + 1, buf_val));
+            });
+
+            assert!(tracker.current_bytes() >= 1024 * 1024);
+            (
+                Arc::downgrade(&map),
+                Arc::downgrade(&set),
+                Arc::downgrade(&wm),
+                Arc::downgrade(&buf),
+            )
+        };
+
+        assert_eq!(weak_map.strong_count(), 0, "cyclic Map cell leaked");
+        assert_eq!(weak_set.strong_count(), 0, "cyclic Set cell leaked");
+        assert_eq!(weak_wm.strong_count(), 0, "cyclic WeakMap cell leaked");
+        assert_eq!(
+            weak_buf.strong_count(),
+            0,
+            "ArrayBuffer inside cycle leaked"
+        );
+        assert_eq!(
+            tracker.current_bytes(),
+            0,
+            "all tracked bytes must be released after cycle teardown"
+        );
     }
 }

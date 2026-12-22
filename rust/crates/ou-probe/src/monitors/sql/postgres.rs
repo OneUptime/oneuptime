@@ -9,7 +9,8 @@ use chrono::DateTime;
 use serde_json::Value;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow, PgSslMode};
 use sqlx::{Column, ConnectOptions, Connection, Executor, Row, TypeInfo};
-use std::time::Duration;
+use std::net::IpAddr;
+use std::time::{Duration, Instant};
 
 /// The name a SQL Query check's session gives itself (`application_name`).
 const SQL_MONITOR_APPLICATION_NAME: &str = "OneUptimeProbe-SQLMonitor";
@@ -34,11 +35,53 @@ pub(crate) async fn connect(
     read_only_default: bool,
 ) -> Result<PgSession, DbError> {
     let port = config.port()?;
-    let options = connect_options(config, port, application_name, read_only_default);
-    let connection = tokio::time::timeout(config.connection_timeout(), options.connect())
-        .await
-        .map_err(|_| DbError::new("Connection terminated due to connection timeout"))?
-        .map_err(|error| pg_error(error, &config.host, port))?;
+    let timeout = config.connection_timeout();
+    let connection = match config.pinned_ips.as_deref().filter(|ips| !ips.is_empty()) {
+        Some(ips) => {
+            let deadline = Instant::now() + timeout;
+            let mut last_err = None;
+            let mut established = None;
+            for &ip in ips {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(DbError::new(
+                        "Connection terminated due to connection timeout",
+                    ));
+                }
+                let options =
+                    connect_options(config, port, application_name, read_only_default, Some(ip));
+                match tokio::time::timeout(remaining, options.connect()).await {
+                    Ok(Ok(conn)) => {
+                        established = Some(conn);
+                        break;
+                    }
+                    Ok(Err(error)) => {
+                        last_err = Some(pg_error(error, &config.host, port));
+                    }
+                    Err(_) => {
+                        return Err(DbError::new(
+                            "Connection terminated due to connection timeout",
+                        ));
+                    }
+                }
+            }
+            match established {
+                Some(conn) => conn,
+                None => {
+                    return Err(last_err.unwrap_or_else(|| {
+                        DbError::new("Connection terminated due to connection timeout")
+                    }));
+                }
+            }
+        }
+        None => {
+            let options = connect_options(config, port, application_name, read_only_default, None);
+            tokio::time::timeout(timeout, options.connect())
+                .await
+                .map_err(|_| DbError::new("Connection terminated due to connection timeout"))?
+                .map_err(|error| pg_error(error, &config.host, port))?
+        }
+    };
     Ok(PgSession {
         connection,
         host: config.host.clone(),
@@ -55,6 +98,7 @@ fn connect_options(
     port: u16,
     application_name: &str,
     read_only_default: bool,
+    hostaddr: Option<IpAddr>,
 ) -> PgConnectOptions {
     let statement_timeout = config.statement_timeout_whole_ms().to_string();
     let mut settings = vec![("statement_timeout", statement_timeout.as_str())];
@@ -66,7 +110,7 @@ fn connect_options(
         (true, true) => PgSslMode::VerifyFull,
         (true, false) => PgSslMode::Require,
     };
-    let options = PgConnectOptions::new_without_pgpass()
+    let mut options = PgConnectOptions::new_without_pgpass()
         .host(&config.host)
         .port(port)
         .username(&config.username)
@@ -75,6 +119,9 @@ fn connect_options(
         .options(settings)
         .statement_cache_capacity(0)
         .ssl_mode(ssl_mode);
+    if let Some(ip) = hostaddr {
+        options = options.hostaddr(ip);
+    }
     if config.database_name.is_empty() {
         options
     } else {
@@ -403,7 +450,7 @@ mod tests {
     #[test]
     fn sessions_ask_for_what_the_step_sets() -> TestResult {
         let mut config = config_for("127.0.0.1:5432".parse()?);
-        let options = connect_options(&config, 5432, SQL_MONITOR_APPLICATION_NAME, true);
+        let options = connect_options(&config, 5432, SQL_MONITOR_APPLICATION_NAME, true, None);
         assert_eq!(
             options.get_application_name(),
             Some("OneUptimeProbe-SQLMonitor")
@@ -417,12 +464,12 @@ mod tests {
         assert!(matches!(options.get_ssl_mode(), PgSslMode::Disable));
         config.database_name = String::new();
         config.use_ssl = true;
-        let options = connect_options(&config, 5432, "app", false);
+        let options = connect_options(&config, 5432, "app", false, None);
         assert_eq!(options.get_options(), Some("-c statement_timeout=1"));
         assert_eq!(options.get_database(), None);
         assert!(matches!(options.get_ssl_mode(), PgSslMode::VerifyFull));
         config.reject_unauthorized_ssl = false;
-        let options = connect_options(&config, 5432, "app", false);
+        let options = connect_options(&config, 5432, "app", false, None);
         assert!(matches!(options.get_ssl_mode(), PgSslMode::Require));
         Ok(())
     }
@@ -737,6 +784,51 @@ mod tests {
         }
         assert_eq!(pg_timetz_text(&[0; 4]), None);
         assert_eq!(pg_timetz_text(&[0; 10]), None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pinned_ip_dials_approved_address_without_dns_and_preserves_tls_sni(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let server = fakes::postgres(script(vec![(
+            "SELECT 1",
+            Answer::Rows(vec![FakeColumn::pg("ok", 23)], vec![vec![Some("1".into())]]),
+        )]))
+        .await?;
+        let mut config = SqlConnectionConfig::from_json(
+            &serde_json::json!({
+                "host": "db.nonexistent.invalid",
+                "port": server.addr.port(),
+                "databaseName": "app",
+                "username": "monitor",
+                "password": "secret",
+                "useSsl": true,
+                "rejectUnauthorizedSsl": true,
+                "connectionTimeoutInMs": 1000,
+            }),
+            1_000.0,
+        );
+        // Verify connect_options keeps the original hostname for TLS SNI / VerifyFull
+        // while pinning the dial IP via hostaddr.
+        let opts = connect_options(
+            &config,
+            server.addr.port(),
+            "app",
+            true,
+            Some(server.addr.ip()),
+        );
+        assert_eq!(opts.get_host(), "db.nonexistent.invalid");
+        assert!(format!("{opts:?}").contains(&server.addr.ip().to_string()));
+
+        // Live dial using unresolvable hostname + pinned IP succeeds without OS DNS.
+        config.use_ssl = false;
+        config.pinned_ips = Some(vec![server.addr.ip()]);
+        let mut session = connect(&config, "app", false)
+            .await
+            .map_err(|e| e.message)?;
+        let rows = session.fetch("SELECT 1").await.map_err(|e| e.message)?;
+        assert_eq!(rows.len(), 1);
+        session.close().await;
         Ok(())
     }
 }

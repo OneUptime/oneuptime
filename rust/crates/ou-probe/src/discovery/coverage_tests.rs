@@ -566,6 +566,8 @@ async fn discovery_live_udp_ptr_netbios_and_snmp_sweep_cover_runtime_paths() -> 
             snmp_timeout_ms: 250,
             fping_bin: "/nonexistent/fping".to_string(),
             force_ping_unavailable_for_tests: true,
+            ssrf_policy: crate::test_support::loopback_ssrf_policy(),
+            private_network_hint: None,
         },
         Arc::new(AtomicBool::new(false)),
         move |_| {
@@ -656,6 +658,8 @@ async fn discovery_d3_covers_fping_scripts_icmp_only_failure_and_cancellation() 
             snmp_timeout_ms: 100,
             fping_bin: "/nonexistent/fping".into(),
             force_ping_unavailable_for_tests: true,
+            ssrf_policy: crate::test_support::loopback_ssrf_policy(),
+            private_network_hint: None,
         },
         Arc::new(AtomicBool::new(false)),
         |_| {},
@@ -721,6 +725,8 @@ async fn discovery_d3_covers_fping_scripts_icmp_only_failure_and_cancellation() 
             snmp_timeout_ms: 250,
             fping_bin: empty_fping,
             force_ping_unavailable_for_tests: false,
+            ssrf_policy: crate::test_support::loopback_ssrf_policy(),
+            private_network_hint: None,
         },
         Arc::new(AtomicBool::new(false)),
         move |p| {
@@ -744,6 +750,8 @@ async fn discovery_d3_covers_fping_scripts_icmp_only_failure_and_cancellation() 
             snmp_timeout_ms: 100,
             fping_bin: ok_bin,
             force_ping_unavailable_for_tests: false,
+            ssrf_policy: crate::test_support::loopback_ssrf_policy(),
+            private_network_hint: None,
         },
         Arc::new(AtomicBool::new(true)),
         |_| {},
@@ -858,6 +866,7 @@ async fn discovery_d3_covers_fping_scripts_icmp_only_failure_and_cancellation() 
         &DiscoveryRunOverrides {
             force_ping_unavailable: true,
             scan_timeout_override: Some(Duration::from_secs(2)),
+            ssrf_policy: Some(crate::test_support::loopback_ssrf_policy()),
             ..DiscoveryRunOverrides::default()
         },
     )
@@ -867,7 +876,7 @@ async fn discovery_d3_covers_fping_scripts_icmp_only_failure_and_cancellation() 
     let dir2 = std::env::temp_dir().join(format!("ou-probe-fping-b8-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir2)?;
     let fast_ok = dir2.join("fast.sh");
-    std::fs::write(&fast_ok, "#!/bin/sh\ncat >/dev/null\necho 10.0.0.1\n")?;
+    std::fs::write(&fast_ok, "#!/bin/sh\ncat >/dev/null\necho 93.184.216.34\n")?;
     let mut p2 = std::fs::metadata(&fast_ok)?.permissions();
     p2.set_mode(0o755);
     std::fs::set_permissions(&fast_ok, p2)?;
@@ -893,7 +902,7 @@ async fn discovery_d3_covers_fping_scripts_icmp_only_failure_and_cancellation() 
         &cfg_global,
         &client_global,
         "scan-global",
-        &json!({"cidr": "10.0.0.1/32", "isSnmpEnabled": false, "isNetbiosEnabled": true}),
+        &json!({"cidr": "93.184.216.34/32", "isSnmpEnabled": false, "isNetbiosLookupEnabled": true}),
         &DiscoveryRunOverrides {
             fping_bin: Some(fast_ok.to_string_lossy().into_owned()),
             rdns_config: Some(fast_rdns.clone()),
@@ -911,6 +920,7 @@ async fn discovery_d3_covers_fping_scripts_icmp_only_failure_and_cancellation() 
         &DiscoveryRunOverrides {
             fping_bin: Some(fast_slow.to_string_lossy().into_owned()),
             scan_timeout_override: Some(Duration::from_millis(25)),
+            ssrf_policy: Some(crate::test_support::loopback_ssrf_policy()),
             ..DiscoveryRunOverrides::default()
         },
     )

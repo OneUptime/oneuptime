@@ -189,18 +189,72 @@ pub async fn poll_network_device(
         .as_ref()
         .map(|c| c.timeout)
         .unwrap_or_else(|| Duration::from_millis(DEFAULT_DEVICE_PING_TIMEOUT_MS));
+    let ping_port = if executor.is_icmp_fallback_active() {
+        executor.icmp_fallback_port()
+    } else {
+        80
+    };
 
-    let ping_fut = executor.check_device_reachability(&host, ping_timeout);
-    let snmp_fut = async {
-        if poll_mode == "snmp" {
-            if let Some(mut cfg) = snmp_cfg {
-                if cfg.hostname.trim().is_empty() {
-                    cfg.hostname = host.clone();
-                }
-                return Some(poll_snmp_monitor(&cfg).await);
+    let host_check = executor
+        .validate_monitor_target_host(&host, ping_port, ping_timeout)
+        .await;
+
+    let ping_fut = async {
+        match &host_check {
+            Ok(approved_ips) => {
+                executor
+                    .check_device_reachability_pinned(&host, approved_ips.as_deref(), ping_timeout)
+                    .await
             }
+            Err(refusal) => (
+                DeviceReachabilityCheck {
+                    is_online: false,
+                    avg_rtt_ms: None,
+                    packet_loss_percent: Some(100.0),
+                    failure_cause: Some(refusal.failure_cause.clone()),
+                    resolved_host: None,
+                    resolved_address: None,
+                    packets_sent: Some(0),
+                    packets_received: Some(0),
+                },
+                None,
+            ),
         }
-        None
+    };
+    let snmp_fut = async {
+        if poll_mode != "snmp" {
+            return None;
+        }
+        let mut cfg = snmp_cfg?;
+        if cfg.hostname.trim().is_empty() {
+            cfg.hostname = host.clone();
+        }
+        let snmp_host_matches_device = cfg.hostname.trim().eq_ignore_ascii_case(&host);
+        let snmp_check = if snmp_host_matches_device {
+            host_check.clone()
+        } else {
+            executor
+                .validate_monitor_target_host(&cfg.hostname, cfg.port, cfg.timeout)
+                .await
+        };
+        let approved_ips = match snmp_check {
+            Ok(ips) => ips,
+            Err(refusal) => {
+                return Some(SnmpMonitorResponse {
+                    is_online: false,
+                    failure_cause: refusal.failure_cause,
+                    is_timeout: Some(refusal.is_timeout),
+                    ..SnmpMonitorResponse::default()
+                });
+            }
+        };
+        if let Some(ip) = approved_ips
+            .as_deref()
+            .and_then(|ips| executor.filter_approved_ips(ips).into_iter().next())
+        {
+            cfg.hostname = ip.to_string();
+        }
+        Some(poll_snmp_monitor(&cfg).await)
     };
 
     let ((ping_response, _), snmp_response) = tokio::join!(ping_fut, snmp_fut);
@@ -283,7 +337,27 @@ pub async fn run_network_device_diagnostic(
                     .filter(|&ms| ms >= 100)
                     .unwrap_or(DEFAULT_DEVICE_PING_TIMEOUT_MS),
             );
-            let (reach, ping_resp) = executor.check_device_reachability(hostname, timeout).await;
+            let ping_port = if executor.is_icmp_fallback_active() {
+                executor.icmp_fallback_port()
+            } else {
+                80
+            };
+            let approved_ips = match executor
+                .validate_monitor_target_host(hostname, ping_port, timeout)
+                .await
+            {
+                Ok(ips) => ips,
+                Err(refusal) => {
+                    return Some(json!({
+                        "networkDeviceDiagnosticId": id,
+                        "status": "Failed",
+                        "statusMessage": refusal.failure_cause,
+                    }));
+                }
+            };
+            let (reach, ping_resp) = executor
+                .check_device_reachability_pinned(hostname, approved_ips.as_deref(), timeout)
+                .await;
             let packets_sent = ping_resp
                 .as_ref()
                 .map(|p| p.packets_sent)
@@ -317,7 +391,22 @@ pub async fn run_network_device_diagnostic(
                     .filter(|&ms| ms >= 500)
                     .unwrap_or(30_000),
             );
-            let trace = executor.trace_network_path(hostname, timeout).await;
+            let approved_ips = match executor
+                .validate_monitor_target_host(hostname, 80, timeout)
+                .await
+            {
+                Ok(ips) => ips,
+                Err(refusal) => {
+                    return Some(json!({
+                        "networkDeviceDiagnosticId": id,
+                        "status": "Failed",
+                        "statusMessage": refusal.failure_cause,
+                    }));
+                }
+            };
+            let trace = executor
+                .trace_network_path_pinned(hostname, approved_ips.as_deref(), timeout)
+                .await;
             Some(json!({
                 "networkDeviceDiagnosticId": id,
                 "status": "Completed",
@@ -345,6 +434,25 @@ pub async fn run_network_device_diagnostic(
                     }));
                 }
             };
+            let approved_ips = match executor
+                .validate_monitor_target_host(&snmp_cfg.hostname, snmp_cfg.port, snmp_cfg.timeout)
+                .await
+            {
+                Ok(ips) => ips,
+                Err(refusal) => {
+                    return Some(json!({
+                        "networkDeviceDiagnosticId": id,
+                        "status": "Failed",
+                        "statusMessage": refusal.failure_cause,
+                    }));
+                }
+            };
+            if let Some(ip) = approved_ips
+                .as_deref()
+                .and_then(|ips| executor.filter_approved_ips(ips).into_iter().next())
+            {
+                snmp_cfg.hostname = ip.to_string();
+            }
             let walk_res = walk_oid_tree(&snmp_cfg, &walk_req).await;
             Some(json!({
                 "networkDeviceDiagnosticId": id,
@@ -743,12 +851,17 @@ impl NetworkDeviceResponseBatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::monitors::network::HostResolver;
+    use crate::monitors::ping::PingProgram;
     use crate::monitors::snmp::{
         decode_snmp_message, encode_snmp_v1_v2c_message, SnmpValue, SnmpVarbind, PDU_GET_RESPONSE,
     };
-    use crate::test_support::{probe_client, serve};
+    use crate::test_support::{loopback_ssrf_policy, probe_client, serve};
+    use async_trait::async_trait;
     use axum::{extract::State, routing::post, Json, Router};
     use ou_config::EnvSource;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::os::unix::fs::PermissionsExt as _;
     use std::sync::atomic::{AtomicU32, AtomicUsize};
     use tokio::net::UdpSocket;
 
@@ -808,7 +921,7 @@ mod tests {
             ("PROBE_KEY", "a-strong-random-key-for-nd"),
         ]);
         let cfg = ProbeConfig::from_env(&env, None)?;
-        let exec = MonitorExecutor::from_config(&cfg);
+        let exec = MonitorExecutor::from_config(&cfg).with_ssrf_policy(loopback_ssrf_policy());
 
         // 1. Network device poll (SNMP + ping in parallel).
         let device: DevicePollConfig = serde_json::from_value(json!({
@@ -1129,7 +1242,7 @@ mod tests {
             ("PROBE_KEY", "a-strong-random-key-for-xcvr"),
         ]);
         let cfg = ProbeConfig::from_env(&env, None)?;
-        let exec = MonitorExecutor::from_config(&cfg);
+        let exec = MonitorExecutor::from_config(&cfg).with_ssrf_policy(loopback_ssrf_policy());
 
         let device: DevicePollConfig = serde_json::from_value(json!({
             "networkDeviceId": "dev-xcvr-cache-test",
@@ -1249,6 +1362,191 @@ mod tests {
         assert!(v_ip.get("resolvedAddress").is_none());
         assert_eq!(v_ip["packetsSent"], json!(5));
         assert_eq!(v_ip["packetsReceived"], json!(0));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn global_probe_enforces_ssrf_and_pinning_for_device_poll_and_all_diagnostics(
+    ) -> TestResult {
+        #[derive(Debug)]
+        struct FixedResolver(IpAddr);
+        #[async_trait]
+        impl HostResolver for FixedResolver {
+            async fn lookup(&self, _host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+                Ok(vec![SocketAddr::new(self.0, port)])
+            }
+        }
+
+        // Live UDP SNMP sentinel + fake ping/traceroute scripts touching marker files to prove
+        // refused targets never reach the network or spawn subprocesses.
+        let udp_hits = Arc::new(AtomicUsize::new(0));
+        let udp_sock = UdpSocket::bind("127.0.0.1:0").await?;
+        let udp_port = udp_sock.local_addr()?.port();
+        let udp_hits_bg = Arc::clone(&udp_hits);
+        let udp_task = tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            while udp_sock.recv_from(&mut buf).await.is_ok() {
+                udp_hits_bg.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        let dir = tempfile::tempdir()?;
+        let ping_marker = dir.path().join("ping-invoked");
+        let trace_marker = dir.path().join("trace-invoked");
+        let ping_script = dir.path().join("ping");
+        std::fs::write(
+            &ping_script,
+            format!("#!/bin/sh\ntouch '{}'\nexit 1\n", ping_marker.display()),
+        )?;
+        std::fs::set_permissions(&ping_script, std::fs::Permissions::from_mode(0o755))?;
+        let trace_script = dir.path().join("traceroute");
+        std::fs::write(
+            &trace_script,
+            format!(
+                "#!/bin/sh\ntouch '{}'\necho 'traceroute to 93.184.216.34 (93.184.216.34), 15 hops max'\necho ' 1  10.96.0.1  0.4 ms'\necho ' 2  93.184.216.34  12.1 ms'\n",
+                trace_marker.display()
+            ),
+        )?;
+        std::fs::set_permissions(&trace_script, std::fs::Permissions::from_mode(0o755))?;
+
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:1"),
+            ("PROBE_ID", "probe-nd-global"),
+            ("PROBE_KEY", "a-strong-random-key-for-nd-global"),
+            ("REGISTER_PROBE_KEY", "a-strong-register-key-nd-global"),
+            ("BILLING_ENABLED", "true"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        assert!(!cfg.allow_private_network_monitors);
+        let exec = MonitorExecutor::from_config(&cfg)
+            .with_host_resolver(FixedResolver(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))))
+            .with_ping_program(PingProgram::in_dir(dir.path(), Duration::from_secs(1)))
+            .with_traceroute_program(trace_script.clone());
+
+        for blocked in [
+            "127.0.0.1",
+            "169.254.169.254",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            "kubernetes.default.svc.cluster.local",
+            "rebinds-private.example",
+        ] {
+            // 1. poll_network_device (both ping and snmp modes) must refuse without contacting target.
+            let dev: DevicePollConfig = serde_json::from_value(json!({
+                "networkDeviceId": "dev-blocked",
+                "hostname": blocked,
+                "pollMode": "snmp",
+                "snmpMonitor": {
+                    "snmpVersion": "2c",
+                    "hostname": blocked,
+                    "port": udp_port,
+                    "communityString": "public",
+                    "timeout": 200
+                }
+            }))?;
+            let rep = poll_network_device(&exec, &dev)
+                .await
+                .ok_or("expected poll report")?;
+            assert!(
+                !rep.is_online,
+                "global probe must refuse poll_network_device for {blocked}"
+            );
+            assert!(rep.ping_response.resolved_address.is_none());
+            assert!(rep.ping_response.failure_cause.is_some());
+            assert!(rep.snmp_response.as_ref().is_some_and(|s| !s.is_online));
+
+            // 2. All three diagnostic types must fail cleanly without touching the network.
+            let ping_diag = run_network_device_diagnostic(
+                &exec,
+                &json!({ "id": "d-p", "diagnosticType": "Ping", "hostname": blocked }),
+            )
+            .await
+            .ok_or("expected ping diag")?;
+            assert_eq!(
+                ping_diag["status"], "Failed",
+                "Ping diagnostic must refuse {blocked}: {ping_diag}"
+            );
+            if blocked == "rebinds-private.example" {
+                assert!(
+                    !ping_diag["statusMessage"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("10.0.0.5"),
+                    "opaque error must not leak resolved internal IP: {ping_diag}"
+                );
+            }
+
+            let trace_diag = run_network_device_diagnostic(
+                &exec,
+                &json!({ "id": "d-t", "diagnosticType": "Traceroute", "hostname": blocked }),
+            )
+            .await
+            .ok_or("expected trace diag")?;
+            assert_eq!(
+                trace_diag["status"], "Failed",
+                "Traceroute diagnostic must refuse {blocked}: {trace_diag}"
+            );
+
+            let walk_diag = run_network_device_diagnostic(
+                &exec,
+                &json!({
+                    "id": "d-w",
+                    "diagnosticType": "SNMP Walk",
+                    "hostname": blocked,
+                    "snmpMonitor": { "snmpVersion": "2c", "port": udp_port, "communityString": "public" },
+                    "snmpWalk": { "rootOid": "1.3.6.1.2.1.1", "maxOids": 5, "timeBudgetInMs": 500, "requestTimeoutInMs": 200 }
+                }),
+            )
+            .await
+            .ok_or("expected walk diag")?;
+            assert_eq!(
+                walk_diag["status"], "Failed",
+                "SNMP Walk diagnostic must refuse {blocked}: {walk_diag}"
+            );
+        }
+
+        assert!(
+            !ping_marker.exists(),
+            "ping binary must never be spawned for SSRF-refused targets"
+        );
+        assert!(
+            !trace_marker.exists(),
+            "traceroute binary must never be spawned for SSRF-refused targets"
+        );
+        assert_eq!(
+            udp_hits.load(Ordering::SeqCst),
+            0,
+            "SNMP packets must never be sent for SSRF-refused targets"
+        );
+
+        // 3. Traceroute diagnostic for an approved public target must pin the validated IP
+        //    and redact private intermediate hops (`10.96.0.1`) on global probes.
+        let public_exec = MonitorExecutor::from_config(&cfg)
+            .with_host_resolver(FixedResolver(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))))
+            .with_traceroute_program(trace_script);
+        let pub_trace = run_network_device_diagnostic(
+            &public_exec,
+            &json!({
+                "id": "d-pub-trace",
+                "diagnosticType": "Traceroute",
+                "hostname": "public-edge.example"
+            }),
+        )
+        .await
+        .ok_or("expected public trace")?;
+        assert_eq!(pub_trace["status"], "Completed");
+        let hops = pub_trace["traceRouteResult"]["traceRoute"]["hops"]
+            .as_array()
+            .ok_or("expected hops")?;
+        assert_eq!(hops.len(), 2);
+        assert!(
+            hops[0]["address"].is_null(),
+            "private intermediate hop 10.96.0.1 must be redacted on global probes: {hops:?}"
+        );
+        assert_eq!(hops[1]["address"], json!("93.184.216.34"));
+
+        udp_task.abort();
         Ok(())
     }
 }

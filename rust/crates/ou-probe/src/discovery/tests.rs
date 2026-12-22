@@ -7,6 +7,7 @@ use crate::monitors::snmp::{
 use crate::test_support::{probe_client, serve};
 use axum::{routing::post, Json, Router};
 use ou_config::EnvSource;
+use std::os::unix::fs::PermissionsExt as _;
 use tokio::net::UdpSocket;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -365,6 +366,7 @@ async fn full_discovery_scan_multi_credential_snmp_progress_and_global_probe_net
             force_ping_unavailable: true,
             snmp_timeout_ms: Some(250),
             progress_interval_override: Some(Duration::ZERO),
+            ssrf_policy: Some(crate::test_support::loopback_ssrf_policy()),
             ..DiscoveryRunOverrides::default()
         },
     )
@@ -483,6 +485,7 @@ async fn discovery_validates_v3_credentials_orders_adaptively_and_handles_icmp_o
         &icmp_scan,
         &DiscoveryRunOverrides {
             force_ping_unavailable: true,
+            ssrf_policy: Some(crate::test_support::loopback_ssrf_policy()),
             ..DiscoveryRunOverrides::default()
         },
     )
@@ -495,5 +498,206 @@ async fn discovery_validates_v3_credentials_orders_adaptively_and_handles_icmp_o
         .as_str()
         .unwrap_or_default()
         .contains("ICMP only"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn global_probe_discovery_scan_refuses_private_loopback_imds_and_ipv6_ranges_without_probing(
+) -> TestResult {
+    // Sentinel script that fails the test by touching a marker file if fping is ever invoked.
+    let dir = tempfile::tempdir()?;
+    let fping_marker = dir.path().join("fping-invoked");
+    let fake_fping = dir.path().join("fake-fping.sh");
+    std::fs::write(
+        &fake_fping,
+        format!(
+            "#!/bin/sh\ntouch '{}'\ncat >/dev/null\necho 93.184.216.34\n",
+            fping_marker.display()
+        ),
+    )?;
+    std::fs::set_permissions(&fake_fping, std::fs::Permissions::from_mode(0o755))?;
+
+    // Sentinel hosts file and UDP DNS/SNMP listeners to prove no PTR, /etc/hosts, or SNMP traffic occurs.
+    let fake_hosts = dir.path().join("hosts");
+    std::fs::write(&fake_hosts, "93.184.216.34 secret-internal-name.corp\n")?;
+    let udp_hits = Arc::new(AtomicUsize::new(0));
+    let udp_sock = UdpSocket::bind("127.0.0.1:0").await?;
+    let udp_port = udp_sock.local_addr()?.port();
+    let udp_hits_bg = Arc::clone(&udp_hits);
+    let udp_task = tokio::spawn(async move {
+        let mut buf = [0u8; 2048];
+        while udp_sock.recv_from(&mut buf).await.is_ok() {
+            udp_hits_bg.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let uploads: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let uploads_c = Arc::clone(&uploads);
+    let app = Router::new().route(
+        "/probe-ingest/probe/discovery-scan/result",
+        post(move |Json(body): Json<Value>| {
+            let uploads = Arc::clone(&uploads_c);
+            async move {
+                uploads.lock().push(body);
+                Json(json!({ "ok": true }))
+            }
+        }),
+    );
+    let cp_url = format!("http://{}", serve(app).await?);
+
+    // 1. Self-hosted global probe with default `allow_private_network_monitors = false`.
+    let env_global = EnvSource::from_pairs([
+        ("ONEUPTIME_URL", cp_url.as_str()),
+        ("PROBE_ID", "probe-global-ssrf"),
+        ("PROBE_KEY", "a-strong-random-key-for-global-ssrf"),
+        ("REGISTER_PROBE_KEY", "a-strong-register-key-global-ssrf"),
+    ]);
+    let cfg_global = ProbeConfig::from_env(&env_global, None)?;
+    assert!(cfg_global.is_global_probe());
+    assert!(!cfg_global.allow_private_network_monitors);
+    let client = probe_client(&cp_url)?;
+
+    for blocked_cidr in [
+        "10.0.0.0/30",
+        "172.16.0.1/32",
+        "192.168.1.0/30",
+        "127.0.0.1/32",
+        "169.254.169.254/32",
+        "100.64.0.1/32",
+        "100.100.100.200/32",
+        "168.63.129.16/32",
+        "0.0.0.0/32",
+        "fc00::/120",
+        "::1/128",
+        "fe80::1/128",
+        "::ffff:127.0.0.1/128",
+        "::ffff:169.254.169.254/128",
+    ] {
+        uploads.lock().clear();
+        execute_and_report_discovery_scan(
+            &cfg_global,
+            &client,
+            "scan-ssrf",
+            &json!({
+                "id": "scan-ssrf",
+                "cidr": blocked_cidr,
+                "isSnmpEnabled": true,
+                "snmpConfigs": [{
+                    "id": "c1",
+                    "name": "c1",
+                    "snmpVersion": "2c",
+                    "snmpCommunityString": "public",
+                    "snmpPort": udp_port
+                }]
+            }),
+            &DiscoveryRunOverrides {
+                fping_bin: Some(fake_fping.to_string_lossy().into_owned()),
+                rdns_config: Some(ReverseDnsConfig {
+                    servers_override: Some(vec![SocketAddr::new(
+                        IpAddr::V4(Ipv4Addr::LOCALHOST),
+                        udp_port,
+                    )]),
+                    hosts_file_override: Some(fake_hosts.clone()),
+                    ..ReverseDnsConfig::default()
+                }),
+                snmp_timeout_ms: Some(150),
+                ..DiscoveryRunOverrides::default()
+            },
+        )
+        .await;
+        let posted = uploads.lock().clone();
+        let report = posted.last().ok_or("expected refusal report")?;
+        assert_eq!(
+            report["success"], false,
+            "global probe must refuse discovery target {blocked_cidr}: {report}"
+        );
+        assert!(
+            report["statusMessage"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("not allowed"),
+            "expected SSRF refusal message for {blocked_cidr}, got {report}"
+        );
+    }
+    assert!(
+        !fping_marker.exists(),
+        "fping must never be invoked for refused CIDRs"
+    );
+    assert_eq!(
+        udp_hits.load(Ordering::SeqCst),
+        0,
+        "SNMP and PTR packets must never be sent for refused CIDRs"
+    );
+
+    // 2. When a non-multi-tenant global probe sweeps a PUBLIC address with allow_private_networks=false,
+    //    it must still skip /etc/hosts and PTR lookups so internal names are never leaked.
+    uploads.lock().clear();
+    execute_and_report_discovery_scan(
+        &cfg_global,
+        &client,
+        "scan-public-no-rdns",
+        &json!({
+            "id": "scan-public-no-rdns",
+            "cidr": "93.184.216.34/32",
+            "isSnmpEnabled": false,
+            "isNetbiosLookupEnabled": true
+        }),
+        &DiscoveryRunOverrides {
+            fping_bin: Some(fake_fping.to_string_lossy().into_owned()),
+            rdns_config: Some(ReverseDnsConfig {
+                servers_override: Some(vec![SocketAddr::new(
+                    IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    udp_port,
+                )]),
+                hosts_file_override: Some(fake_hosts.clone()),
+                ..ReverseDnsConfig::default()
+            }),
+            ..DiscoveryRunOverrides::default()
+        },
+    )
+    .await;
+    let posted = uploads.lock().clone();
+    let pub_report = posted.last().ok_or("expected public report")?;
+    assert_eq!(pub_report["success"], true);
+    let dev = &pub_report["discoveredDevices"][0];
+    assert_eq!(dev["ipAddress"], "93.184.216.34");
+    assert!(
+        dev.get("dnsHostname").is_none() || dev["dnsHostname"].is_null(),
+        "global probe must not leak /etc/hosts or PTR hostnames when allow_private_networks=false: {dev}"
+    );
+    assert_eq!(
+        udp_hits.load(Ordering::SeqCst),
+        0,
+        "PTR DNS queries must be skipped when allow_private_networks=false"
+    );
+
+    // 3. Multi-tenant global probe (`BILLING_ENABLED=true` + `REGISTER_PROBE_KEY`) refuses
+    //    even public targets in `execute_and_report_discovery_scan` (defense-in-depth).
+    let env_mt = EnvSource::from_pairs([
+        ("ONEUPTIME_URL", cp_url.as_str()),
+        ("PROBE_ID", "probe-mt-global"),
+        ("PROBE_KEY", "a-strong-random-key-for-mt-global"),
+        ("REGISTER_PROBE_KEY", "a-strong-register-key-mt-global"),
+        ("BILLING_ENABLED", "true"),
+    ]);
+    let cfg_mt = ProbeConfig::from_env(&env_mt, None)?;
+    uploads.lock().clear();
+    execute_and_report_discovery_scan(
+        &cfg_mt,
+        &client,
+        "scan-mt-refused",
+        &json!({ "id": "scan-mt-refused", "cidr": "93.184.216.34/32", "isSnmpEnabled": false }),
+        &DiscoveryRunOverrides::default(),
+    )
+    .await;
+    let mt_posted = uploads.lock().clone();
+    let mt_report = mt_posted.last().ok_or("expected multi-tenant refusal")?;
+    assert_eq!(mt_report["success"], false);
+    assert!(mt_report["statusMessage"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("not allowed on multi-tenant global probes"));
+
+    udp_task.abort();
     Ok(())
 }

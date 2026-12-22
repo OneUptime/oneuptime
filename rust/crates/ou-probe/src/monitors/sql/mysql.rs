@@ -11,7 +11,8 @@ use futures::TryStreamExt;
 use serde_json::Value;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
 use sqlx::{Column, ConnectOptions, Connection, Executor, Row, TypeInfo};
-use std::time::Duration;
+use std::net::IpAddr;
+use std::time::{Duration, Instant};
 
 /// How long the TS probe waited for the rollback and the connection's end.
 const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -23,9 +24,13 @@ pub(crate) struct MySqlSession {
     port: u16,
 }
 
-/// Opens a session as mysql2's `createConnection` did.
-pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MySqlSession, DbError> {
-    let port = config.port()?;
+/// Builds `MySqlConnectOptions` for `config`, optionally dialing a pinned IP address while
+/// preserving the original hostname as TLS SNI / certificate verification server name.
+fn connect_options(
+    config: &SqlConnectionConfig,
+    port: u16,
+    pinned_ip: Option<IpAddr>,
+) -> MySqlConnectOptions {
     let ssl_mode = match (config.use_ssl, config.reject_unauthorized_ssl) {
         (false, _) => MySqlSslMode::Disabled,
         (true, true) => MySqlSslMode::VerifyIdentity,
@@ -33,7 +38,6 @@ pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MySqlSession
     };
     // mysql2 sets nothing on the session: no SQL mode, time zone or character set.
     let mut options = MySqlConnectOptions::new()
-        .host(&config.host)
         .port(port)
         .username(&config.username)
         .password(&config.password)
@@ -43,13 +47,66 @@ pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MySqlSession
         .timezone(None)
         .set_names(false)
         .statement_cache_capacity(0);
+    if let Some(ip) = pinned_ip {
+        let ip_text = ip.to_string();
+        options = options.host(&ip_text);
+        let server_name = config.tls_server_name();
+        if !server_name.is_empty() {
+            options = options.tls_sni_servername(server_name);
+        }
+    } else {
+        options = options.host(&config.host);
+    }
     if !config.database_name.is_empty() {
         options = options.database(&config.database_name);
     }
-    let connection = tokio::time::timeout(config.connection_timeout(), options.connect())
-        .await
-        .map_err(|_| DbError::coded("connect ETIMEDOUT", "ETIMEDOUT"))?
-        .map_err(|error| mysql_error(error, &config.host, port))?;
+    options
+}
+
+/// Opens a session as mysql2's `createConnection` did.
+pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MySqlSession, DbError> {
+    let port = config.port()?;
+    let timeout = config.connection_timeout();
+    let connection = match config.pinned_ips.as_deref().filter(|ips| !ips.is_empty()) {
+        Some(ips) => {
+            let deadline = Instant::now() + timeout;
+            let mut last_err = None;
+            let mut established = None;
+            for &ip in ips {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(DbError::coded("connect ETIMEDOUT", "ETIMEDOUT"));
+                }
+                let options = connect_options(config, port, Some(ip));
+                match tokio::time::timeout(remaining, options.connect()).await {
+                    Ok(Ok(conn)) => {
+                        established = Some(conn);
+                        break;
+                    }
+                    Ok(Err(error)) => {
+                        last_err = Some(mysql_error(error, &config.host, port));
+                    }
+                    Err(_) => {
+                        return Err(DbError::coded("connect ETIMEDOUT", "ETIMEDOUT"));
+                    }
+                }
+            }
+            match established {
+                Some(conn) => conn,
+                None => {
+                    return Err(last_err
+                        .unwrap_or_else(|| DbError::coded("connect ETIMEDOUT", "ETIMEDOUT")));
+                }
+            }
+        }
+        None => {
+            let options = connect_options(config, port, None);
+            tokio::time::timeout(timeout, options.connect())
+                .await
+                .map_err(|_| DbError::coded("connect ETIMEDOUT", "ETIMEDOUT"))?
+                .map_err(|error| mysql_error(error, &config.host, port))?
+        }
+    };
     Ok(MySqlSession {
         connection: Some(connection),
         host: config.host.clone(),
@@ -507,6 +564,20 @@ mod tests {
         config = config_for(plain.addr);
         config.database_name = String::new();
         assert!(connect(&config).await.is_ok());
+
+        // Pinned IP dials the approved address directly without OS DNS while preserving
+        // the original hostname as TLS SNI / VerifyIdentity server name.
+        let mut pinned_cfg = config_for(plain.addr);
+        pinned_cfg.host = "db.nonexistent.invalid".to_string();
+        pinned_cfg.use_ssl = true;
+        pinned_cfg.reject_unauthorized_ssl = true;
+        let opts = connect_options(&pinned_cfg, plain.addr.port(), Some(plain.addr.ip()));
+        assert_eq!(opts.get_host(), plain.addr.ip().to_string());
+        assert!(format!("{opts:?}").contains("db.nonexistent.invalid"));
+
+        pinned_cfg.use_ssl = false;
+        pinned_cfg.pinned_ips = Some(vec![plain.addr.ip()]);
+        assert!(connect(&pinned_cfg).await.is_ok());
         Ok(())
     }
 }

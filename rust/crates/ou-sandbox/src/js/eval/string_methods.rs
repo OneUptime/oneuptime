@@ -322,13 +322,32 @@ impl Evaluator {
                     .map(|byte| JsValue::Number(f64::from(*byte)))
                     .collect()
             }
-            JsValue::Native(NativeHandle::Set(values)) => values.lock().clone(),
-            JsValue::Native(NativeHandle::Map(entries)) => entries
-                .lock()
-                .iter()
-                .map(|(k, v)| JsValue::array(vec![k.clone(), v.clone()]))
-                .collect(),
+            JsValue::Native(NativeHandle::Set(values)) => {
+                let guard = values.lock();
+                self.charge_scan_count(guard.len())?;
+                self.host
+                    .memory
+                    .ensure_room(guard.len().saturating_mul(size_of::<JsValue>()))?;
+                guard.to_vec()
+            }
+            JsValue::Native(NativeHandle::Map(entries)) => {
+                let guard = entries.lock();
+                self.charge_scan_count(guard.len())?;
+                self.host.memory.ensure_room(
+                    guard
+                        .len()
+                        .saturating_mul(size_of::<JsValue>().saturating_mul(3)),
+                )?;
+                guard
+                    .iter()
+                    .map(|(k, v)| JsValue::array(vec![k.clone(), v.clone()]))
+                    .collect()
+            }
             JsValue::Native(NativeHandle::TypedArray(ta)) => {
+                self.charge_scan_count(ta.length)?;
+                self.host
+                    .memory
+                    .ensure_room(ta.length.saturating_mul(size_of::<JsValue>()))?;
                 let bytes = ta.buffer.lock();
                 (0..ta.length)
                     .map(|i| ta.kind.read_element(&bytes, ta.byte_offset, i))

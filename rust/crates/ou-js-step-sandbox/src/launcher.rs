@@ -116,7 +116,9 @@ mod linux {
         set_parent_process_death_signal, umask, waitpid, Gid, Pid, Resource, Signal, Uid,
         WaitOptions, WaitStatus,
     };
-    use rustix::thread::{set_no_new_privs, set_thread_res_gid, set_thread_res_uid};
+    use rustix::thread::{
+        set_no_new_privs, set_thread_groups, set_thread_res_gid, set_thread_res_uid,
+    };
     use std::ffi::{OsStr, OsString};
     use std::fs::OpenOptions;
     use std::os::unix::process::CommandExt as _;
@@ -199,25 +201,13 @@ mod linux {
             program: &OsStr,
             args: &[OsString],
         ) -> Result<Pid, SpawnFailure> {
-            let started = Command::new(step_side)
-                .arg(program)
-                .args(args)
-                .env_clear()
-                .envs(allowed_environment(std::env::vars_os()))
-                .current_dir("/")
-                .uid(identity)
-                .gid(identity)
-                .stdin(Stdio::inherit())
-                .stdout(Stdio::inherit())
-                .stderr(Stdio::inherit())
-                .spawn();
-            match started {
-                Ok(child) => Ok(Pid::from_child(&child)),
-                Err(error) if Errno::from_io_error(&error) == Some(Errno::PERM) => {
-                    Err(SpawnFailure::NoPrivilege)
-                }
-                Err(_) => Err(SpawnFailure::Internal),
-            }
+            spawn_step_with(
+                step_side,
+                identity,
+                program,
+                args,
+                clear_supplementary_groups,
+            )
         }
 
         fn wait_step(&self, step: Pid, options: WaitOptions) -> Waited {
@@ -238,6 +228,59 @@ mod linux {
 
         fn detach_streams(&self) {
             detach_streams();
+        }
+    }
+
+    /// Clears all supplementary groups on this thread (`setgroups(0, NULL)`) and confirms
+    /// `/proc/self/status` reports an empty `Groups:` list.
+    ///
+    /// `std::os::unix::process::CommandExt::uid` and `.gid` only invoke `setuid`/`setgid` and
+    /// never `setgroups(0, NULL)`, while `CommandExt::groups` remains unstable
+    /// (`rust-lang/rust#90747`). Clearing supplementary groups on the launcher's main thread
+    /// immediately before `Command::spawn` ensures the forked child inherits an empty group
+    /// list while staying on the same thread (required so Linux's thread-scoped
+    /// `PR_SET_PDEATHSIG` does not fire prematurely).
+    pub(super) fn clear_supplementary_groups() -> rustix::io::Result<()> {
+        set_thread_groups(&[])?;
+        if ProcessStatus::of("self").is_some_and(|status| status.groups.is_empty()) {
+            Ok(())
+        } else {
+            Err(Errno::PERM)
+        }
+    }
+
+    pub(super) fn spawn_step_with(
+        step_side: &Path,
+        identity: u32,
+        program: &OsStr,
+        args: &[OsString],
+        clear_groups: impl FnOnce() -> rustix::io::Result<()>,
+    ) -> Result<Pid, SpawnFailure> {
+        if let Err(error) = clear_groups() {
+            return Err(if error == Errno::PERM {
+                SpawnFailure::NoPrivilege
+            } else {
+                SpawnFailure::Internal
+            });
+        }
+        let started = Command::new(step_side)
+            .arg(program)
+            .args(args)
+            .env_clear()
+            .envs(allowed_environment(std::env::vars_os()))
+            .current_dir("/")
+            .uid(identity)
+            .gid(identity)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .spawn();
+        match started {
+            Ok(child) => Ok(Pid::from_child(&child)),
+            Err(error) if Errno::from_io_error(&error) == Some(Errno::PERM) => {
+                Err(SpawnFailure::NoPrivilege)
+            }
+            Err(_) => Err(SpawnFailure::Internal),
         }
     }
 
@@ -487,6 +530,8 @@ mod tests {
     use std::ffi::OsStr;
     #[cfg(target_os = "linux")]
     use std::os::fd::AsRawFd as _;
+    #[cfg(target_os = "linux")]
+    use std::os::unix::fs::PermissionsExt as _;
     #[cfg(target_os = "linux")]
     use std::path::{Path, PathBuf};
     #[cfg(target_os = "linux")]
@@ -901,24 +946,84 @@ mod tests {
             assert!(real.set_pdeathsig_kill());
             real.set_umask_077();
             assert!(!real.hold_step(real.caller_uid(), real.caller_gid(), 61_000));
+            let caller_uid = real.caller_uid().as_raw();
+            // Unprivileged `real.spawn_step` must fail on `setgroups(0, NULL)` with NoPrivilege
+            // (even when `identity == caller_uid`) before spawning any child process.
             assert!(matches!(
                 real.spawn_step(Path::new("/bin/true"), 61_000, OsStr::new("/bin/true"), &[]),
                 Err(linux::SpawnFailure::NoPrivilege)
             ));
             assert!(matches!(
                 real.spawn_step(
-                    Path::new("/nonexistent-oneuptime-step"),
-                    real.caller_uid().as_raw(),
+                    Path::new("/bin/true"),
+                    caller_uid,
                     OsStr::new("/bin/true"),
                     &[]
                 ),
+                Err(linux::SpawnFailure::NoPrivilege)
+            ));
+            // `clear_groups` errors short-circuit before spawning any child.
+            let sentinel = std::env::temp_dir().join(format!(
+                "ou-launcher-no-spawn-sentinel-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_file(&sentinel);
+            assert!(matches!(
+                linux::spawn_step_with(
+                    Path::new("/bin/sh"),
+                    caller_uid,
+                    OsStr::new("-c"),
+                    &[OsString::from(format!("touch {}", sentinel.display()))],
+                    || Err(rustix::io::Errno::PERM),
+                ),
+                Err(linux::SpawnFailure::NoPrivilege)
+            ));
+            assert!(
+                !sentinel.exists(),
+                "child must not spawn when setgroups(0, NULL) fails with EPERM"
+            );
+            assert!(matches!(
+                linux::spawn_step_with(
+                    Path::new("/bin/sh"),
+                    caller_uid,
+                    OsStr::new("-c"),
+                    &[OsString::from(format!("touch {}", sentinel.display()))],
+                    || Err(rustix::io::Errno::INVAL),
+                ),
                 Err(linux::SpawnFailure::Internal)
             ));
-            if let Ok(pid) = real.spawn_step(
+            assert!(
+                !sentinel.exists(),
+                "child must not spawn when setgroups(0, NULL) fails with unexpected error"
+            );
+            // Once `clear_groups` succeeds, `Command::spawn` enforces uid/gid privilege and
+            // executable resolution.
+            assert!(matches!(
+                linux::spawn_step_with(
+                    Path::new("/bin/true"),
+                    61_000,
+                    OsStr::new("/bin/true"),
+                    &[],
+                    || Ok(()),
+                ),
+                Err(linux::SpawnFailure::NoPrivilege)
+            ));
+            assert!(matches!(
+                linux::spawn_step_with(
+                    Path::new("/nonexistent-oneuptime-step"),
+                    caller_uid,
+                    OsStr::new("/bin/true"),
+                    &[],
+                    || Ok(()),
+                ),
+                Err(linux::SpawnFailure::Internal)
+            ));
+            if let Ok(pid) = linux::spawn_step_with(
                 Path::new("/bin/true"),
-                real.caller_uid().as_raw(),
+                caller_uid,
                 OsStr::new("/bin/true"),
                 &[],
+                || Ok(()),
             ) {
                 let _ = real.wait_step(pid, WaitOptions::empty());
             }
@@ -996,6 +1101,144 @@ mod tests {
         assert!(
             status.success(),
             "child process failed to verify inherited FD closure: {status}"
+        );
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn real_process_launcher_to_step_handshake_verifies_clear_groups_and_isolation(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const CHILD_ENV: &str = "OU_JS_SANDBOX_E2E_HANDSHAKE_CHILD";
+
+        if let Ok(out_path) = std::env::var(CHILD_ENV) {
+            // Stand-in step-side script that follows the real `step.rs` protocol:
+            // stops itself with SIGSTOP, waits for launcher SIGCONT, then writes its
+            // cwd, filtered env, and NoNewPrivs to `out_path` and exits 19.
+            let dir =
+                std::env::temp_dir().join(format!("ou-launcher-e2e-step-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir)?;
+            let step_script = dir.join(crate::STEP_SIDE_NAME);
+            std::fs::write(
+                &step_script,
+                "#!/bin/sh\nkill -STOP $$\n{\n  echo \"cwd=$(pwd)\"\n  grep -E '^NoNewPrivs:' /proc/self/status\n  echo \"runner_key=${ONEUPTIME_RUNNER_KEY:-unset}\"\n  echo \"tz=${TZ:-unset}\"\n  echo \"prog=$1\"\n} > \"$2\"\nexit 19\n",
+            )?;
+            std::fs::set_permissions(&step_script, std::fs::Permissions::from_mode(0o755))?;
+
+            struct RealProcessStepOps {
+                step_side: PathBuf,
+                clear_groups_called: RefCell<bool>,
+            }
+
+            impl linux::LauncherOps for RealProcessStepOps {
+                fn caller_uid(&self) -> Uid {
+                    getuid()
+                }
+                fn caller_gid(&self) -> Gid {
+                    getgid()
+                }
+                fn ppid(&self) -> Option<Pid> {
+                    linux::RealLauncherOps.ppid()
+                }
+                fn step_side(&self) -> Option<PathBuf> {
+                    Some(self.step_side.clone())
+                }
+                fn switch_identity(&self, identity: u32) -> bool {
+                    linux::RealLauncherOps.switch_identity(identity)
+                }
+                fn reap_kill_all(&self) {}
+                fn reap_sleep(&self) {}
+                fn set_no_new_privs(&self) -> bool {
+                    linux::RealLauncherOps.set_no_new_privs()
+                }
+                fn set_umask_077(&self) {
+                    linux::RealLauncherOps.set_umask_077();
+                }
+                fn spawn_step(
+                    &self,
+                    step_side: &Path,
+                    _identity: u32,
+                    program: &OsStr,
+                    args: &[OsString],
+                ) -> Result<Pid, linux::SpawnFailure> {
+                    // Use the real `spawn_step_with` path with the caller's own uid/gid
+                    // (since unprivileged unit tests lack CAP_SETUID/CAP_SETGID) while
+                    // verifying `clear_groups` is invoked before `Command::spawn`.
+                    linux::spawn_step_with(step_side, getuid().as_raw(), program, args, || {
+                        *self.clear_groups_called.borrow_mut() = true;
+                        Ok(())
+                    })
+                }
+                fn wait_step(&self, step: Pid, options: WaitOptions) -> linux::Waited {
+                    linux::RealLauncherOps.wait_step(step, options)
+                }
+                fn hold_step(&self, _caller_uid: Uid, _caller_gid: Gid, _identity: u32) -> bool {
+                    true
+                }
+                fn set_pdeathsig_kill(&self) -> bool {
+                    linux::RealLauncherOps.set_pdeathsig_kill()
+                }
+                fn signal_step(&self, step: Pid, signal: Signal) -> bool {
+                    linux::RealLauncherOps.signal_step(step, signal)
+                }
+                fn detach_streams(&self) {
+                    linux::RealLauncherOps.detach_streams();
+                }
+            }
+
+            let ops = RealProcessStepOps {
+                step_side: step_script,
+                clear_groups_called: RefCell::new(false),
+            };
+            let code = linux::main_with(
+                vec![
+                    OsString::from("javascript-sandbox"),
+                    OsString::from("run"),
+                    OsString::from("61000"),
+                    OsString::from("/bin/true"),
+                    OsString::from(&out_path),
+                ],
+                &ops,
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(*ops.clear_groups_called.borrow());
+            assert_eq!(code, 19);
+            return Ok(());
+        }
+
+        let report_file =
+            std::env::temp_dir().join(format!("ou-launcher-e2e-report-{}", std::process::id()));
+        let _ = std::fs::remove_file(&report_file);
+        let status = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "launcher::tests::real_process_launcher_to_step_handshake_verifies_clear_groups_and_isolation",
+                "--test-threads=1",
+            ])
+            .env(CHILD_ENV, &report_file)
+            .env("ONEUPTIME_RUNNER_KEY", "secret-runner-key")
+            .env("TZ", "UTC")
+            .status()?;
+        assert!(status.success(), "handshake child failed: {status}");
+        let report = std::fs::read_to_string(&report_file)?;
+        let _ = std::fs::remove_file(&report_file);
+        assert!(report.contains("cwd=/\n"), "unexpected report: {report}");
+        assert!(
+            report.contains("NoNewPrivs:\t1"),
+            "step must inherit NoNewPrivs=1: {report}"
+        );
+        assert!(
+            report.contains("runner_key=unset\n"),
+            "step must not inherit ONEUPTIME_RUNNER_KEY: {report}"
+        );
+        assert!(
+            report.contains("tz=UTC\n"),
+            "step must inherit allowed TZ env: {report}"
+        );
+        assert!(
+            report.contains("prog=/bin/true\n"),
+            "step must receive target program: {report}"
         );
         Ok(())
     }
