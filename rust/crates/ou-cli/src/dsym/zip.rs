@@ -356,7 +356,7 @@ mod tests {
             ),
             (
                 patched(&one_byte, directory(&one_byte) + 24, 0),
-                "This zip file is corrupt: c.bin inflates to 1 bytes, not the 0 it says it holds.",
+                "c.bin inflates past the 0 bytes it says it holds: the zip file is corrupt or a zip bomb.",
             ),
             (
                 // Cut inside the deflated bytes, the end of central directory moved up.

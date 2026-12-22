@@ -4,7 +4,8 @@
 
 use ou_cli::{run_cli, CliExitCode, CliOutput, CliRuntime};
 use ou_config::EnvSource;
-use ou_http_kit::testing::{TestCa, TestError};
+use ou_http_kit::testing::{run_again, TestCa, TestError};
+use std::ffi::OsString;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -149,5 +150,60 @@ async fn a_host_that_is_not_found_is_named_as_such() -> Result<(), TestError> {
         ),
         "{out:?}"
     );
+    Ok(())
+}
+
+/// Regression test for `#16625` (`R3-T8-16`):
+/// `ou-cli` honors `SSL_CERT_FILE` (and OS native CA store) both through `EnvSource` and
+/// through the OS process environment via `rustls-native-certs` + `ou_http_kit::trusting_process_roots`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_company_ca_is_trusted_through_ssl_cert_file_and_process_roots() -> Result<(), TestError>
+{
+    const CHILD_PORT: &str = "OU_CLI_TEST_SSL_CERT_FILE_PORT";
+    if let Ok(port_raw) = std::env::var(CHILD_PORT) {
+        let port: u16 = port_raw.parse()?;
+        let home = tempfile::tempdir()?;
+        // Pass an empty EnvSource so trust MUST come from the process-level native/extra roots
+        // loaded by `ou_http_kit::trusting_process_roots` and `rustls_native_certs`.
+        let out = count(port, home.path(), &[]).await;
+        assert_eq!(out.exit_code, CliExitCode::Success, "{out:?}");
+        assert_eq!(out.stdout, "3");
+        return Ok(());
+    }
+
+    let ca = TestCa::new("Company Native Root")?;
+    let (port, _served) = serve(&ca).await?;
+    let home = tempfile::tempdir()?;
+    let pem = ca.pem_file()?;
+    let pem_path = pem.path().display().to_string();
+
+    // 1. In-process `EnvSource` with `SSL_CERT_FILE` trusts the custom CA.
+    let via_env = count(port, home.path(), &[("SSL_CERT_FILE", &pem_path)]).await;
+    assert_eq!(via_env.exit_code, CliExitCode::Success, "{via_env:?}");
+    assert_eq!(via_env.stdout, "3");
+
+    // 2. Real child process with `SSL_CERT_FILE` in OS env (no `NODE_EXTRA_CA_CERTS`, empty CLI
+    //    `EnvSource`) trusts the custom CA via `rustls_native_certs::load_native_certs()`.
+    run_again(
+        "a_company_ca_is_trusted_through_ssl_cert_file_and_process_roots",
+        &[
+            (CHILD_PORT, OsString::from(port.to_string())),
+            ("SSL_CERT_FILE", OsString::from(&pem_path)),
+        ],
+        &["NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED"],
+    )
+    .await?;
+
+    // 3. Real child process with `NODE_EXTRA_CA_CERTS` in OS env (empty CLI `EnvSource`) trusts
+    //    the custom CA via `ou_http_kit::trusting_process_roots`.
+    run_again(
+        "a_company_ca_is_trusted_through_ssl_cert_file_and_process_roots",
+        &[
+            (CHILD_PORT, OsString::from(port.to_string())),
+            ("NODE_EXTRA_CA_CERTS", OsString::from(&pem_path)),
+        ],
+        &["SSL_CERT_FILE", "NODE_TLS_REJECT_UNAUTHORIZED"],
+    )
+    .await?;
     Ok(())
 }

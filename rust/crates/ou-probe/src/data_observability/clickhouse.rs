@@ -1,6 +1,10 @@
 //! ClickHouse table-health collection over HTTP (`ClickHouseHttpApi.ts` + `ClickHouseCatalog`).
 
+use super::egress::resolve_and_pin_host;
 use super::*;
+use ou_http_kit::{trusting_process_roots, PinnedDnsResolver, SsrfPolicy};
+use std::net::IpAddr;
+use std::sync::Arc;
 
 // ============================================================================
 // ClickHouse over HTTP (`ClickHouseHttpApi.ts` + `ClickHouseCatalog`)
@@ -266,15 +270,27 @@ pub(super) struct ClickHouseHttpClient {
 }
 
 impl ClickHouseHttpClient {
-    fn new(connection: ClickHouseConnection, trusted_cas: &TrustedCas) -> Result<Self, String> {
-        let http = trusted_cas
-            .trusted_by(Client::builder())
+    async fn new(
+        connection: ClickHouseConnection,
+        trusted_cas: &TrustedCas,
+        policy: &SsrfPolicy,
+    ) -> Result<Self, String> {
+        let pinned_ips = resolve_and_pin_host(&connection.host, connection.port, policy).await?;
+        let bare_host = connection
+            .host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_string();
+        let mut builder = trusted_cas
+            .trusted_by(trusting_process_roots(Client::builder()))
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(
                 CLICKHOUSE_STATEMENT_TIMEOUT_IN_SECONDS + 15,
-            ))
-            .build()
-            .map_err(|e| e.to_string())?;
+            ));
+        if bare_host.parse::<IpAddr>().is_err() {
+            builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(bare_host, pinned_ips)));
+        }
+        let http = builder.build().map_err(|e| e.to_string())?;
         Ok(Self {
             connection,
             http,
@@ -464,10 +480,11 @@ pub(super) async fn collect_clickhouse(
     work: &DataObservabilityProbeStoreWork,
     secrets: &[String],
     trusted_cas: &TrustedCas,
+    policy: &SsrfPolicy,
 ) -> Result<TableHealthSnapshot, String> {
     let connection = read_clickhouse_connection(connection_string)?;
     let database = connection.database.clone();
-    let mut api = ClickHouseHttpClient::new(connection, trusted_cas)?;
+    let mut api = ClickHouseHttpClient::new(connection, trusted_cas, policy).await?;
 
     api.query("SELECT 1 AS reachable", &[], "checking the connection")
         .await?;

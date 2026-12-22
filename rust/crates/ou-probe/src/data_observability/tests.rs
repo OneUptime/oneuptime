@@ -1,21 +1,39 @@
+use super::athena::*;
+use super::bigquery::*;
+use super::databricks::*;
+use super::dataverse::*;
+use super::egress::GuardedHttpClient;
+use super::mongodb::*;
+use super::oracle::*;
 use super::redshift::*;
+use super::snowflake::*;
 use super::sql_server::*;
 use super::*;
-use crate::test_support::serve;
+use crate::test_support::{serve, TestCa};
+use aws_lc_rs::encoding::AsDer as _;
+use aws_lc_rs::rsa::KeySize;
+use aws_lc_rs::signature::RsaKeyPair;
 use axum::{
-    extract::State,
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
-    routing::post,
+    routing::{get, post},
     Json, Router,
 };
+use base64::engine::general_purpose::STANDARD as B64_STANDARD;
+use http::Method as HttpMethod;
+use ou_http_kit::SsrfPolicy;
 use parking_lot::Mutex;
+use rustls::crypto::aws_lc_rs as rustls_aws_lc_rs;
+use rustls::ServerConfig;
+use rustls_pki_types::CertificateDer;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio_rustls::TlsAcceptor;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -1176,5 +1194,864 @@ async fn clickhouse_data_observability_refuses_http_redirects_without_following(
         0,
         "redirect target must never be contacted"
     );
+    Ok(())
+}
+
+fn generate_test_rsa_pkcs8_pem() -> Result<String, Box<dyn std::error::Error>> {
+    let key_pair = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa keygen failed")?;
+    let pkcs8 = key_pair.as_der().map_err(|_| "pkcs8 encode failed")?;
+    let b64 = B64_STANDARD.encode(pkcs8.as_ref());
+    Ok(normalize_pem(&format!(
+        "-----BEGIN PRIVATE KEY----- {b64} -----END PRIVATE KEY-----"
+    )))
+}
+
+fn work_with_row_count_check(engine: &str, check_sql: &str) -> DataObservabilityProbeStoreWork {
+    DataObservabilityProbeStoreWork {
+        data_store_id: STORE_ID.to_string(),
+        engine: Some(engine.to_string()),
+        probe_connection_variable: "TEST_CONN".to_string(),
+        max_tables: 500,
+        max_columns: 10_000,
+        exclusions: Vec::new(),
+        checks: vec![PlannedDataCheck {
+            check_id: CHECK_ID.to_string(),
+            check_type: "Row Count".to_string(),
+            is_segmented: false,
+            sql: check_sql.to_string(),
+            params: Vec::new(),
+            limits: None,
+            sample: None,
+        }],
+        freshness_reads: Vec::new(),
+        wait_when_busy: false,
+        query_history_lookback_in_seconds: 3600,
+    }
+}
+
+#[tokio::test]
+async fn snowflake_collector_runs_jwt_auth_catalog_lineage_and_checks_over_http() -> TestResult {
+    let pem = generate_test_rsa_pkcs8_pem()?;
+    let conn_json = json!({
+        "account": "acme-prod.us-east-1",
+        "user": "OU_READER",
+        "privateKey": pem,
+        "database": "ANALYTICS",
+        "warehouse": "COMPUTE_WH",
+        "role": "READER_ROLE"
+    })
+    .to_string();
+
+    let saw_jwt = Arc::new(AtomicUsize::new(0));
+    let saw_jwt_post = Arc::clone(&saw_jwt);
+    let polled_handle = Arc::new(AtomicUsize::new(0));
+    let polled_get = Arc::clone(&polled_handle);
+
+    let app = Router::new()
+        .route(
+            "/api/v2/statements",
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let saw_jwt = Arc::clone(&saw_jwt_post);
+                async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default();
+                    let tok_type = headers
+                        .get("x-snowflake-authorization-token-type")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default();
+                    if auth.starts_with("Bearer ")
+                        && auth.matches('.').count() == 2
+                        && tok_type == "KEYPAIR_JWT"
+                    {
+                        saw_jwt.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let stmt = body
+                        .get("statement")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if stmt.starts_with("SHOW TABLES") {
+                        return (
+                            StatusCode::ACCEPTED,
+                            Json(json!({ "statementHandle": "h-tables-1" })),
+                        )
+                            .into_response();
+                    }
+                    if stmt.starts_with("SHOW VIEWS") {
+                        return Json(json!({
+                            "resultSetMetaData": {
+                                "rowType": [
+                                    { "name": "schema_name" },
+                                    { "name": "name" },
+                                    { "name": "is_materialized" }
+                                ]
+                            },
+                            "data": [["PUBLIC", "ACTIVE_ORDERS", "false"]]
+                        }))
+                        .into_response();
+                    }
+                    if stmt.starts_with("SHOW COLUMNS") {
+                        return Json(json!({
+                            "resultSetMetaData": {
+                                "rowType": [
+                                    { "name": "table_name" },
+                                    { "name": "column_name" },
+                                    { "name": "data_type" }
+                                ]
+                            },
+                            "data": [
+                                ["ORDERS", "ID", "{\"type\":\"FIXED\",\"nullable\":false}"],
+                                ["ORDERS", "TOTAL", "{\"type\":\"REAL\",\"nullable\":true}"]
+                            ]
+                        }))
+                        .into_response();
+                    }
+                    if stmt.contains("OBJECT_DEPENDENCIES") {
+                        return Json(json!({
+                            "resultSetMetaData": {
+                                "rowType": [
+                                    { "name": "upstream_database" },
+                                    { "name": "upstream_schema" },
+                                    { "name": "upstream_table" },
+                                    { "name": "downstream_schema" },
+                                    { "name": "downstream_table" }
+                                ]
+                            },
+                            "data": [["ANALYTICS", "PUBLIC", "ORDERS", "PUBLIC", "ACTIVE_ORDERS"]]
+                        }))
+                        .into_response();
+                    }
+                    Json(json!({
+                        "resultSetMetaData": { "rowType": [{ "name": "value" }] },
+                        "data": [["1250"]]
+                    }))
+                    .into_response()
+                }
+            }),
+        )
+        .route(
+            "/api/v2/statements/{handle}",
+            get(move |Path(handle): Path<String>| {
+                let polled = Arc::clone(&polled_get);
+                async move {
+                    polled.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(handle, "h-tables-1");
+                    Json(json!({
+                        "resultSetMetaData": {
+                            "rowType": [
+                                { "name": "schema_name" },
+                                { "name": "name" },
+                                { "name": "kind" },
+                                { "name": "rows" },
+                                { "name": "bytes" }
+                            ]
+                        },
+                        "data": [["PUBLIC", "ORDERS", "TABLE", "1250", "65536"]]
+                    }))
+                }
+            }),
+        );
+
+    let addr = serve(app).await?;
+    let work =
+        work_with_row_count_check("snowflake", "SELECT COUNT(*) AS value FROM PUBLIC.ORDERS");
+    let snap = collect_snowflake_with_base_url(
+        &conn_json,
+        &format!("http://{addr}"),
+        &work,
+        &TrustedCas::default(),
+        &default_data_observability_ssrf_policy(),
+    )
+    .await?;
+
+    assert!(saw_jwt.load(Ordering::SeqCst) >= 5);
+    assert_eq!(polled_handle.load(Ordering::SeqCst), 1);
+    assert_eq!(snap.engine, "snowflake");
+    assert_eq!(snap.tables.len(), 2);
+    let orders = snap
+        .tables
+        .iter()
+        .find(|t| t.name == "ORDERS")
+        .ok_or("ORDERS missing")?;
+    assert_eq!(orders.estimated_rows, Some(1250));
+    assert_eq!(orders.size_in_bytes, Some(65536));
+    assert_eq!(orders.columns.as_ref().map(Vec::len), Some(2));
+    assert_eq!(snap.lineage.as_ref().map(Vec::len), Some(1));
+    let checks = snap.check_results.ok_or("check_results missing")?;
+    assert_eq!(checks[0].values[0].value, 1250.0);
+    let target = snap.target.ok_or("target missing")?;
+    assert_eq!(target.database_name.as_deref(), Some("ANALYTICS"));
+    assert_eq!(
+        target.host.as_deref(),
+        Some("acme-prod.us-east-1.snowflakecomputing.com")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn bigquery_collector_exchanges_service_account_jwt_and_reads_tables_columns_and_checks(
+) -> TestResult {
+    let pem = generate_test_rsa_pkcs8_pem()?;
+    let sa_json = json!({
+        "client_email": "ou-reader@my-gcp-project.iam.gserviceaccount.com",
+        "private_key": pem
+    })
+    .to_string();
+    let conn_json = json!({
+        "projectId": "my-gcp-project",
+        "dataset": "warehouse",
+        "location": "US",
+        "serviceAccountJson": sa_json
+    })
+    .to_string();
+
+    let token_hits = Arc::new(AtomicUsize::new(0));
+    let token_hits_bg = Arc::clone(&token_hits);
+    let app = Router::new()
+        .route(
+            "/token",
+            post(move |body: String| {
+                let hits = Arc::clone(&token_hits_bg);
+                async move {
+                    assert!(body.contains("jwt-bearer"));
+                    assert!(body.contains("assertion="));
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({ "access_token": "ya29.bq-test-token", "expires_in": 3600 }))
+                }
+            }),
+        )
+        .route(
+            "/bigquery/v2/projects/{project}/queries",
+            post(
+                move |headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(
+                        headers.get("authorization").and_then(|v| v.to_str().ok()),
+                        Some("Bearer ya29.bq-test-token")
+                    );
+                    let q = body
+                        .get("query")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if q.contains("__TABLES__") {
+                        return Json(json!({
+                            "jobComplete": false,
+                            "jobReference": { "jobId": "job-tables-1", "location": "US" }
+                        }));
+                    }
+                    if q.contains("INFORMATION_SCHEMA.COLUMNS") {
+                        return Json(json!({
+                            "jobComplete": true,
+                            "schema": {
+                                "fields": [
+                                    { "name": "table_name" },
+                                    { "name": "column_name" },
+                                    { "name": "data_type" },
+                                    { "name": "is_nullable" },
+                                    { "name": "ordinal_position" }
+                                ]
+                            },
+                            "rows": [{
+                                "f": [
+                                    { "v": "events" },
+                                    { "v": "event_id" },
+                                    { "v": "STRING" },
+                                    { "v": "NO" },
+                                    { "v": "1" }
+                                ]
+                            }]
+                        }));
+                    }
+                    Json(json!({
+                        "jobComplete": true,
+                        "schema": { "fields": [{ "name": "value" }] },
+                        "rows": [{ "f": [{ "v": "777" }] }]
+                    }))
+                },
+            ),
+        )
+        .route(
+            "/bigquery/v2/projects/{project}/queries/{job_id}",
+            get(
+                move |Path((_, job_id)): Path<(String, String)>| async move {
+                    assert_eq!(job_id, "job-tables-1");
+                    Json(json!({
+                        "jobComplete": true,
+                        "schema": {
+                            "fields": [
+                                { "name": "table_id" },
+                                { "name": "type" },
+                                { "name": "row_count" },
+                                { "name": "size_bytes" },
+                                { "name": "seconds_since_change" }
+                            ]
+                        },
+                        "rows": [{
+                            "f": [
+                                { "v": "events" },
+                                { "v": "1" },
+                                { "v": "777" },
+                                { "v": "4096" },
+                                { "v": "120" }
+                            ]
+                        }]
+                    }))
+                },
+            ),
+        );
+
+    let addr = serve(app).await?;
+    let work = work_with_row_count_check(
+        "bigquery",
+        "SELECT COUNT(*) AS value FROM `my-gcp-project.warehouse.events`",
+    );
+    let snap = collect_bigquery_with_endpoints(
+        &conn_json,
+        &format!("http://{addr}"),
+        &format!("http://{addr}/token"),
+        &work,
+        &TrustedCas::default(),
+        &default_data_observability_ssrf_policy(),
+    )
+    .await?;
+
+    assert_eq!(
+        token_hits.load(Ordering::SeqCst),
+        1,
+        "token should be cached across calls"
+    );
+    assert_eq!(snap.engine, "bigquery");
+    assert_eq!(snap.tables.len(), 1);
+    assert_eq!(snap.tables[0].name, "events");
+    assert_eq!(snap.tables[0].estimated_rows, Some(777));
+    assert_eq!(snap.tables[0].seconds_since_change, Some(120));
+    assert_eq!(snap.tables[0].columns.as_ref().map(Vec::len), Some(1));
+    assert_eq!(
+        snap.check_results.as_ref().ok_or("checks")?[0].values[0].value,
+        777.0
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn databricks_collector_supports_oauth_m2m_unity_catalog_pagination_and_sql_checks(
+) -> TestResult {
+    let conn_json = json!({
+        "host": "adb-123456.7.azuredatabricks.net",
+        "clientId": "sp-client-1",
+        "clientSecret": "sp-secret-999",
+        "catalog": "prod_cat",
+        "warehouseId": "/sql/1.0/warehouses/abc123456789"
+    })
+    .to_string();
+
+    let app = Router::new()
+        .route(
+            "/oidc/v1/token",
+            post(|headers: HeaderMap, body: String| async move {
+                assert!(headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|a| a.starts_with("Basic ")));
+                assert!(body.contains("client_credentials"));
+                Json(json!({ "access_token": "dbx-oauth-token", "expires_in": 3600 }))
+            }),
+        )
+        .route(
+            "/api/2.1/unity-catalog/schemas",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                assert_eq!(q.get("catalog_name").map(String::as_str), Some("prod_cat"));
+                Json(json!({ "schemas": [{ "name": "sales" }, { "name": "information_schema" }] }))
+            }),
+        )
+        .route(
+            "/api/2.1/unity-catalog/tables",
+            get(|| async {
+                Json(json!({
+                    "tables": [
+                        {
+                            "schema_name": "sales",
+                            "name": "orders",
+                            "table_type": "MANAGED",
+                            "properties": {
+                                "spark.sql.statistics.numRows": "300",
+                                "spark.sql.statistics.totalSize": "12000",
+                                "delta.lastUpdateVersion": "9"
+                            },
+                            "columns": [
+                                { "name": "order_id", "type_text": "BIGINT", "nullable": false, "position": 0 }
+                            ]
+                        },
+                        {
+                            "schema_name": "sales",
+                            "name": "orders_view",
+                            "table_type": "VIEW",
+                            "view_dependencies": {
+                                "dependencies": [
+                                    { "table": { "table_full_name": "prod_cat.sales.orders" } }
+                                ]
+                            },
+                            "columns": []
+                        }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/api/2.0/sql/statements",
+            post(|| async {
+                Json(json!({
+                    "statement_id": "stmt-dbx-1",
+                    "status": { "state": "PENDING" }
+                }))
+            }),
+        )
+        .route(
+            "/api/2.0/sql/statements/{id}",
+            get(|Path(id): Path<String>| async move {
+                assert_eq!(id, "stmt-dbx-1");
+                Json(json!({
+                    "statement_id": "stmt-dbx-1",
+                    "status": { "state": "SUCCEEDED" },
+                    "manifest": { "schema": { "columns": [{ "name": "value" }] } },
+                    "result": { "data_array": [["300"]] }
+                }))
+            }),
+        );
+
+    let addr = serve(app).await?;
+    let work =
+        work_with_row_count_check("databricks", "SELECT COUNT(*) AS value FROM sales.orders");
+    let snap = collect_databricks_with_base_url(
+        &conn_json,
+        &format!("http://{addr}"),
+        &work,
+        &TrustedCas::default(),
+        &default_data_observability_ssrf_policy(),
+    )
+    .await?;
+
+    assert_eq!(snap.engine, "databricks");
+    assert_eq!(snap.tables.len(), 2);
+    let orders = snap
+        .tables
+        .iter()
+        .find(|t| t.name == "orders")
+        .ok_or("orders missing")?;
+    assert_eq!(orders.estimated_rows, Some(300));
+    assert_eq!(orders.write_count, Some(9));
+    assert_eq!(snap.lineage.as_ref().map(Vec::len), Some(1));
+    assert_eq!(
+        snap.check_results.as_ref().ok_or("checks")?[0].values[0].value,
+        300.0
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn athena_collector_signs_sigv4_for_glue_tables_and_athena_checks() -> TestResult {
+    let conn_json = json!({
+        "region": "us-east-1",
+        "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+        "secretAccessKey": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        "database": "lakehouse",
+        "workgroup": "primary",
+        "outputLocation": "s3://results-bucket/athena/"
+    })
+    .to_string();
+
+    let sigv4_hits = Arc::new(AtomicUsize::new(0));
+    let sigv4_bg = Arc::clone(&sigv4_hits);
+    let app = Router::new().route(
+        "/",
+        post(move |headers: HeaderMap, body_text: String| {
+            let hits = Arc::clone(&sigv4_bg);
+            async move {
+                let body: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
+                assert_eq!(
+                    headers.get("content-type").and_then(|v| v.to_str().ok()),
+                    Some("application/x-amz-json-1.1")
+                );
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default();
+                assert!(
+                    auth.starts_with("AWS4-HMAC-SHA256 "),
+                    "expected SigV4 header, got: {auth}"
+                );
+                assert!(headers.get("x-amz-date").is_some());
+                hits.fetch_add(1, Ordering::SeqCst);
+
+                let target = headers
+                    .get("x-amz-target")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default();
+                match target {
+                    "AWSGlue.GetDatabase" => Json(json!({ "Database": { "Name": "lakehouse" } })),
+                    "AWSGlue.GetTables" => {
+                        if body.get("NextToken").is_none() {
+                            Json(json!({
+                                "TableList": [{
+                                    "Name": "clicks",
+                                    "DatabaseName": "lakehouse",
+                                    "TableType": "EXTERNAL_TABLE",
+                                    "Parameters": {
+                                        "table_type": "ICEBERG",
+                                        "numRows": "5000",
+                                        "totalSize": "1048576"
+                                    },
+                                    "StorageDescriptor": {
+                                        "Columns": [{ "Name": "click_id", "Type": "string" }]
+                                    },
+                                    "PartitionKeys": [{ "Name": "dt", "Type": "date" }]
+                                }],
+                                "NextToken": "page-2"
+                            }))
+                        } else {
+                            Json(json!({
+                                "TableList": [{
+                                    "Name": "clicks_summary",
+                                    "DatabaseName": "lakehouse",
+                                    "TableType": "VIRTUAL_VIEW"
+                                }]
+                            }))
+                        }
+                    }
+                    "AmazonAthena.StartQueryExecution" => {
+                        Json(json!({ "QueryExecutionId": "qe-athena-1" }))
+                    }
+                    "AmazonAthena.GetQueryExecution" => Json(json!({
+                        "QueryExecution": { "Status": { "State": "SUCCEEDED" } }
+                    })),
+                    "AmazonAthena.GetQueryResults" => Json(json!({
+                        "ResultSet": {
+                            "ResultSetMetadata": {
+                                "ColumnInfo": [{ "Name": "value" }]
+                            },
+                            "Rows": [
+                                { "Data": [{ "VarCharValue": "value" }] },
+                                { "Data": [{ "VarCharValue": "5000" }] }
+                            ]
+                        }
+                    })),
+                    other => Json(json!({ "unexpectedTarget": other })),
+                }
+            }
+        }),
+    );
+
+    let addr = serve(app).await?;
+    let endpoint = format!("http://{addr}/");
+    let work =
+        work_with_row_count_check("athena", "SELECT COUNT(*) AS value FROM lakehouse.clicks");
+    let snap = collect_athena_with_endpoints(
+        &conn_json,
+        &endpoint,
+        &endpoint,
+        &work,
+        &TrustedCas::default(),
+        &default_data_observability_ssrf_policy(),
+    )
+    .await?;
+
+    assert!(sigv4_hits.load(Ordering::SeqCst) >= 6);
+    assert_eq!(snap.engine, "athena");
+    assert_eq!(snap.tables.len(), 2);
+    let clicks = snap
+        .tables
+        .iter()
+        .find(|t| t.name == "clicks")
+        .ok_or("clicks missing")?;
+    assert_eq!(clicks.estimated_rows, Some(5000));
+    assert_eq!(clicks.size_in_bytes, Some(1_048_576));
+    assert_eq!(clicks.columns.as_ref().map(Vec::len), Some(2));
+    assert_eq!(
+        snap.check_results.as_ref().ok_or("checks")?[0].values[0].value,
+        5000.0
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn dataverse_collector_discovers_tenant_reads_odata_entities_counts_freshness_and_columns(
+) -> TestResult {
+    // Also verify safe SQL parameter inlining (escaping single quotes).
+    assert_eq!(
+        inline_dataverse_sql_parameters(
+            "SELECT COUNT(*) AS value FROM dbo.account WHERE name = @p1",
+            &["O'Brien".to_string()],
+        )?,
+        "SELECT COUNT(*) AS value FROM dbo.account WHERE name = N'O''Brien'"
+    );
+
+    let conn_json = json!({
+        "host": "contoso.crm.dynamics.com",
+        "clientId": "dv-client-id",
+        "clientSecret": "dv-client-secret-777",
+        "tables": ["new_widget"]
+    })
+    .to_string();
+
+    let app = Router::new()
+        .route(
+            "/api/data/v9.2/",
+            get(|| async {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    [(
+                        "www-authenticate",
+                        "Bearer authorization_uri=https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/oauth2/authorize",
+                    )],
+                    "",
+                )
+            }),
+        )
+        .route(
+            "/11111111-2222-3333-4444-555555555555/oauth2/v2.0/token",
+            post(|body: String| async move {
+                assert!(body.contains("client_credentials"));
+                assert!(body.contains("contoso.crm.dynamics.com"));
+                Json(json!({ "access_token": "entra-dv-token", "expires_in": 3600 }))
+            }),
+        )
+        .route(
+            "/api/data/v9.2/EntityDefinitions",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                if q.contains_key("$expand") {
+                    Json(json!({
+                        "value": [{
+                            "LogicalName": "account",
+                            "Attributes": [
+                                {
+                                    "LogicalName": "accountid",
+                                    "AttributeType": "Uniqueidentifier",
+                                    "IsValidForRead": true,
+                                    "RequiredLevel": { "Value": "SystemRequired" },
+                                    "ColumnNumber": 1
+                                },
+                                {
+                                    "LogicalName": "name",
+                                    "AttributeType": "String",
+                                    "IsValidForRead": true,
+                                    "RequiredLevel": { "Value": "None" },
+                                    "ColumnNumber": 2
+                                }
+                            ]
+                        }]
+                    }))
+                } else {
+                    Json(json!({
+                        "value": [
+                            { "LogicalName": "account", "EntitySetName": "accounts", "IsCustomEntity": false },
+                            { "LogicalName": "new_widget", "EntitySetName": "new_widgets", "IsCustomEntity": true },
+                            { "LogicalName": "internal_private", "EntitySetName": "privs", "IsPrivate": true }
+                        ]
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/api/data/v9.2/{path}",
+            get(|Path(path): Path<String>| async move {
+                if path.starts_with("RetrieveTotalRecordCount") {
+                    return Json(json!({
+                        "EntityRecordCountCollection": {
+                            "Keys": ["account", "new_widget"],
+                            "Values": [42, 7]
+                        }
+                    }));
+                }
+                Json(json!({
+                    "value": [{ "modifiedon": "2026-12-22T00:00:00Z" }]
+                }))
+            }),
+        );
+
+    let addr = serve(app).await?;
+    let base = format!("http://{addr}");
+    let work = DataObservabilityProbeStoreWork {
+        data_store_id: STORE_ID.to_string(),
+        engine: Some("dataverse".to_string()),
+        probe_connection_variable: "DV_CONN".to_string(),
+        max_tables: 100,
+        max_columns: 1000,
+        exclusions: Vec::new(),
+        checks: Vec::new(),
+        freshness_reads: Vec::new(),
+        wait_when_busy: false,
+        query_history_lookback_in_seconds: 0,
+    };
+    let snap = collect_dataverse_with_endpoints(
+        &conn_json,
+        &base,
+        &base,
+        &work,
+        &TrustedCas::default(),
+        &default_data_observability_ssrf_policy(),
+    )
+    .await?;
+
+    assert_eq!(snap.engine, "dataverse");
+    assert_eq!(snap.tables.len(), 2);
+    let acct = snap
+        .tables
+        .iter()
+        .find(|t| t.name == "account")
+        .ok_or("account missing")?;
+    assert_eq!(acct.estimated_rows, Some(42));
+    assert!(acct.seconds_since_change.is_some());
+    assert_eq!(acct.columns.as_ref().map(Vec::len), Some(2));
+    Ok(())
+}
+
+#[tokio::test]
+async fn oracle_mongodb_and_all_engines_enforce_ssrf_ip_pinning_forbidden_stages_and_custom_ca(
+) -> TestResult {
+    // 1. Oracle connection parser, TNS host pinning, and IMDS SSRF refusal.
+    let ora_url = read_oracle_connection("oracle://reader:OraSecret9@db.internal:1522/ORCLPDB1")?;
+    assert_eq!(ora_url.user, "reader");
+    assert_eq!(ora_url.connect_string, "db.internal:1522/ORCLPDB1");
+    let pinned_tns = pin_oracle_connect_string(
+        "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=localhost)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=ORCL)))",
+        &default_data_observability_ssrf_policy(),
+    )
+    .await?;
+    assert!(
+        pinned_tns.contains("(HOST=127.0.0.1)") || pinned_tns.contains("(HOST=::1)"),
+        "expected pinned loopback IP in TNS: {pinned_tns}"
+    );
+    let strict = SsrfPolicy::default();
+    assert!(pin_oracle_connect_string("127.0.0.1:1521/ORCL", &strict)
+        .await
+        .is_err());
+    assert!(pin_oracle_connect_string(
+        "169.254.169.254:1521/ORCL",
+        &default_data_observability_ssrf_policy()
+    )
+    .await
+    .is_err());
+
+    // 2. MongoDB URI parsing, forbidden pipeline stage rejection, and IMDS SSRF refusal.
+    let mongo = read_mongo_uri("mongodb+srv://user:pw@cluster0.example.net/shop?retryWrites=true")
+        .ok_or("expected mongo uri")?;
+    assert!(mongo.is_srv);
+    assert_eq!(mongo.database.as_deref(), Some("shop"));
+    assert_eq!(mongo.hosts[0].host, "cluster0.example.net");
+    assert!(read_mongo_check_statement(
+        r#"{"database":"shop","collection":"orders","pipeline":[{"$out":"pwned"}]}"#
+    )
+    .is_err());
+    assert!(read_mongo_check_statement(
+        r#"{"database":"shop","collection":"orders","pipeline":[{"$match":{"$where":"1==1"}}]}"#
+    )
+    .is_err());
+    assert!(read_mongo_check_statement(
+        r#"{"database":"shop","collection":"orders","pipeline":[{"$count":"value"}]}"#
+    )
+    .is_ok());
+
+    let mongo_ssrf = collect_store(
+        &json!({
+            "dataStoreId": STORE_ID,
+            "engine": "mongodb",
+            "probeConnectionVariable": "MONGO_IMDS"
+        }),
+        &|k| {
+            (k == "MONGO_IMDS")
+                .then(|| "mongodb://u:MongoSecret88@169.254.169.254:27017/app".to_string())
+        },
+        &TrustedCas::default(),
+    )
+    .await
+    .ok_or("expected mongo report")?;
+    let mongo_err = mongo_ssrf.error.as_deref().unwrap_or_default();
+    assert!(
+        mongo_err.contains("SSRF") && !mongo_err.contains("MongoSecret88"),
+        "{mongo_err}"
+    );
+
+    // 3. Strict SSRF policy blocks loopback ClickHouse/PostgreSQL/SQLServer/Redshift too.
+    let ch_strict = collect_store_with_policy(
+        &json!({
+            "dataStoreId": STORE_ID,
+            "engine": "clickhouse",
+            "probeConnectionVariable": "CH_LOOP"
+        }),
+        &|k| (k == "CH_LOOP").then(|| "http://u:ChSecret12@127.0.0.1:8123/default".to_string()),
+        &TrustedCas::default(),
+        &strict,
+    )
+    .await
+    .ok_or("expected strict ch report")?;
+    assert!(
+        ch_strict
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("SSRF") && !e.contains("ChSecret12")),
+        "{:?}",
+        ch_strict.error
+    );
+
+    // 4. Custom CA root (`TrustedCas`) is honored by `GuardedHttpClient` over HTTPS.
+    let ca = TestCa::new().map_err(|e| e.to_string())?;
+    let (leaf_der, leaf_key) = ca
+        .issue(
+            "dataobs-leaf",
+            "/CN=127.0.0.1",
+            "subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n",
+        )
+        .map_err(|e| e.to_string())?;
+    let server_cfg =
+        ServerConfig::builder_with_provider(Arc::new(rustls_aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from(leaf_der), ca.cert.clone()],
+                leaf_key,
+            )?;
+    let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
+    let tls_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let tls_port = tls_listener.local_addr()?.port();
+    let tls_srv = tokio::spawn(async move {
+        for _ in 0..2 {
+            if let Ok((tcp, _)) = tls_listener.accept().await {
+                let acc = acceptor.clone();
+                tokio::spawn(async move {
+                    if let Ok(mut tls) = acc.accept(tcp).await {
+                        let mut buf = [0u8; 2048];
+                        let _ = tls.read(&mut buf).await;
+                        let _ = tls
+                            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 9\r\nconnection: close\r\n\r\n{\"ok\":1}\n")
+                            .await;
+                        let _ = tls.shutdown().await;
+                    }
+                });
+            }
+        }
+    });
+    let url = format!("https://127.0.0.1:{tls_port}/health");
+    let untrusted = GuardedHttpClient::new(
+        &TrustedCas::default(),
+        &default_data_observability_ssrf_policy(),
+        Duration::from_secs(5),
+    );
+    assert!(untrusted
+        .send_json(HttpMethod::GET, &url, &[], None, None)
+        .await
+        .is_err());
+
+    let (custom_cas, bad_blocks) = TrustedCas::from_pem(&ca.pem());
+    assert_eq!(bad_blocks, 0);
+    let trusted = GuardedHttpClient::new(
+        &custom_cas,
+        &default_data_observability_ssrf_policy(),
+        Duration::from_secs(5),
+    );
+    let ok = trusted
+        .send_json(HttpMethod::GET, &url, &[], None, None)
+        .await?;
+    assert_eq!(ok.status, 200);
+    tls_srv.abort();
     Ok(())
 }

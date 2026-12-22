@@ -4295,6 +4295,8 @@ dependencies = [
  "hyper",
  "hyper-util",
  "md-5 0.10.6",
+ "mongodb",
+ "oracledb",
  "ou-config",
  "ou-data-classifier",
  "ou-database-agent",

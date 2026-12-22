@@ -3,9 +3,11 @@
 
 use crate::error::CliError;
 use crate::js_value::JsValue;
+use ou_http_kit::trusting_process_roots;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE};
 use reqwest::redirect::Policy;
 use serde_json::{json, Value};
+use std::sync::OnceLock;
 use std::time::Duration;
 use url::Url;
 
@@ -117,6 +119,13 @@ impl ConnectionSettings {
                 )),
             }
         }
+        if let Some(path) = env.get_non_empty("SSL_CERT_FILE") {
+            if let Ok(pem) = std::fs::read(&path) {
+                if let Ok(certificates) = reqwest::Certificate::from_pem_bundle(&pem) {
+                    extra_roots.extend(certificates);
+                }
+            }
+        }
         let accept_invalid_certs = env.get("NODE_TLS_REJECT_UNAUTHORIZED") == Some("0");
         if accept_invalid_certs {
             warnings.push("Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS connections and HTTPS requests insecure by disabling certificate verification.".to_string());
@@ -136,9 +145,21 @@ impl ConnectionSettings {
     }
 }
 
+/// Cached DER-encoded OS native CA store certificates (including `SSL_CERT_FILE` /
+/// `SSL_CERT_DIR` from the process environment via `rustls-native-certs`).
+fn native_ca_certs() -> &'static [Vec<u8>] {
+    static NATIVE_CERTS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
+    NATIVE_CERTS.get_or_init(|| {
+        let loaded = rustls_native_certs::load_native_certs();
+        loaded.certs.into_iter().map(|c| c.to_vec()).collect()
+    })
+}
+
 /// Builds a `reqwest::Client` enforcing `sameServerRedirectsOnly` (max 10 hops), trusting
-/// what `settings` names, that gives up on a connection after [`CONNECT_TIMEOUT`] and, when
-/// `answer_timeout` is given, on an answer that does not come.
+/// Mozilla roots, OS native CA roots (`SSL_CERT_FILE`/`SSL_CERT_DIR`), process
+/// `NODE_EXTRA_CA_CERTS` (`ou_http_kit::trusting_process_roots`), and what `settings` names,
+/// that gives up on a connection after [`CONNECT_TIMEOUT`] and, when `answer_timeout` is
+/// given, on an answer that does not come.
 pub fn build_same_server_client(
     settings: &ConnectionSettings,
     answer_timeout: Option<Duration>,
@@ -160,7 +181,13 @@ pub fn build_same_server_client(
         }
     });
 
-    let mut builder = reqwest::Client::builder()
+    let mut builder = native_ca_certs()
+        .iter()
+        .filter_map(|der| reqwest::Certificate::from_der(der).ok())
+        .fold(
+            trusting_process_roots(reqwest::Client::builder()),
+            reqwest::ClientBuilder::add_root_certificate,
+        )
         .redirect(policy)
         .connect_timeout(CONNECT_TIMEOUT)
         .tcp_keepalive(Duration::from_secs(60))
@@ -1285,7 +1312,7 @@ mod tests {
                 }
             }
         });
-        let http = reqwest::Client::builder()
+        let http = trusting_process_roots(reqwest::Client::builder())
             .redirect(reqwest::redirect::Policy::limited(2))
             .build()?;
         let redir_err = http

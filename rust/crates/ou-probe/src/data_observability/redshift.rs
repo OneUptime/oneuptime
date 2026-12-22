@@ -1,6 +1,8 @@
 //! Amazon Redshift table-health collection over PostgreSQL wire protocol.
 
+use super::egress::resolve_and_pin_host;
 use super::*;
+use ou_http_kit::SsrfPolicy;
 
 // ============================================================================
 // Amazon Redshift (PostgreSQL wire protocol with Redshift system views)
@@ -96,12 +98,17 @@ pub(super) async fn collect_redshift(
     connection_string: &str,
     work: &DataObservabilityProbeStoreWork,
     secrets: &[String],
+    policy: &SsrfPolicy,
 ) -> Result<TableHealthSnapshot, String> {
     let normalized = without_redshift_scheme(connection_string);
-    let options = PgConnectOptions::from_str(&normalized)
+    let mut options = PgConnectOptions::from_str(&normalized)
         .map_err(|e| e.to_string())?
         .application_name(APPLICATION_NAME)
         .statement_cache_capacity(0);
+    let pinned_ips = resolve_and_pin_host(options.get_host(), options.get_port(), policy).await?;
+    if let Some(&ip) = pinned_ips.first() {
+        options = options.hostaddr(ip);
+    }
 
     let mut conn = tokio::time::timeout(CONNECT_TIMEOUT, options.connect())
         .await
