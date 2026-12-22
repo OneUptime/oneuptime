@@ -1111,3 +1111,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "monitor_and_video_error_tests.rs"]
+mod monitor_and_video_error_tests;

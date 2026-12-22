@@ -409,16 +409,10 @@ impl PubSubBackend for Deaf {
     }
 }
 
-/// Takes every log event, at every level, and writes it nowhere: tracing
-/// builds an event's fields only for a subscriber that wants it, so without
-/// one the code that names them never runs.
+/// Turns every log event on via `ou_testkit::trace_everything()` so multi-line
+/// `tracing` event fields evaluate as they do in production.
 pub fn logged() {
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(std::io::sink)
-        .finish();
-    // Set once for each test process; a second test in one process keeps it.
-    let _ = tracing::subscriber::set_global_default(subscriber);
+    ou_testkit::trace_everything();
 }
 
 /// Composes the app on `env`, with `files`, after `steps`, retried quickly.
@@ -555,5 +549,56 @@ pub async fn insert_unchecked(pool: &sqlx::PgPool, statement: &str) -> TestResul
     sqlx::query("SET session_replication_role = DEFAULT")
         .execute(&mut *connection)
         .await?;
+    Ok(())
+}
+
+/// Installs a `BEFORE <operation>` trigger on `table` that fails with `errcode`
+/// (e.g. `"P0001"`, `"40001"`, `"23505"`) so migration error-handling and retry
+/// paths can be tested against real PostgreSQL.
+pub async fn refuse_table_op(
+    pool: &sqlx::PgPool,
+    table: &str,
+    operation: &str,
+    errcode: &str,
+) -> TestResult {
+    let fn_name = format!(
+        "ou_test_refuse_{}_{}",
+        table.to_ascii_lowercase(),
+        operation.to_ascii_lowercase()
+    );
+    let trig_name = format!("trg_{fn_name}");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE OR REPLACE FUNCTION \"{fn_name}\"() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN RAISE EXCEPTION 'refused {operation} on {table}' USING ERRCODE = '{errcode}'; END; $$"
+    )))
+    .execute(pool)
+    .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER IF EXISTS \"{trig_name}\" ON \"{table}\""
+    )))
+    .execute(pool)
+    .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE TRIGGER \"{trig_name}\" BEFORE {operation} ON \"{table}\" \
+         FOR EACH ROW EXECUTE FUNCTION \"{fn_name}\"()"
+    )))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Removes a trigger installed by [`refuse_table_op`].
+pub async fn allow_table_op(pool: &sqlx::PgPool, table: &str, operation: &str) -> TestResult {
+    let fn_name = format!(
+        "ou_test_refuse_{}_{}",
+        table.to_ascii_lowercase(),
+        operation.to_ascii_lowercase()
+    );
+    let trig_name = format!("trg_{fn_name}");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER IF EXISTS \"{trig_name}\" ON \"{table}\""
+    )))
+    .execute(pool)
+    .await?;
     Ok(())
 }

@@ -3378,7 +3378,6 @@ dependencies = [
  "tokio-rustls",
  "tower",
  "tracing",
- "tracing-subscriber",
  "url",
  "uuid",
 ]
