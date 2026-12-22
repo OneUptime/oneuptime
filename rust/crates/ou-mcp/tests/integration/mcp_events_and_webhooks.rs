@@ -1,6 +1,7 @@
 //! Comprehensive unit, live Valkey, and HTTP integration tests for Node-parity
 //! `McpClosedLoopEvent`, `McpEventBroadcaster`, and `McpEventsRouteHandler` (`#13949`).
 
+use std::io::Write as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -13,6 +14,8 @@ use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::routing::post;
 use axum::Router;
 use chrono::Utc;
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use http_body_util::BodyExt as _;
 use ou_cache::{AtomicCacheBackend, CacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_db_pg::{PermissionScope, UserPermission};
@@ -1817,5 +1820,108 @@ async fn mcp_events_and_webhooks_routes_cover_auth_limits_and_store_errors() -> 
         .await?;
     assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
 
+    Ok(())
+}
+
+/// Regression test for `#16413` (`R2-T5-14`): `POST /mcp/webhooks` enforces bounded body size
+/// and gzip inflation limits (`OAUTH_REQUEST_BODY_LIMIT`, 64 KiB) via `read_bounded_body` +
+/// `decode_bounded_body`, returning `413 Payload Too Large` on oversized plain or gzip payloads.
+#[tokio::test]
+async fn mcp_webhook_create_enforces_bounded_body_and_gzip_limits() -> TestResult {
+    let api_keys = Arc::new(InMemoryApiKeyVerifier::new());
+    api_keys.insert(
+        "wh-limit-key",
+        ApiKeyIdentity {
+            project_id: Some("proj-wh-limit".to_string()),
+            key_name: "WH Limit Key".to_string(),
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            can_write: true,
+            is_master_admin: false,
+        },
+    );
+    let dns = Arc::new(StaticWebhookDnsResolver::new().with_host(
+        "hooks.example.com",
+        vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
+    ));
+    let broadcaster = Arc::new(McpEventBroadcaster::new().with_dns_resolver(dns));
+    let oauth = Arc::new(McpOAuthServer::new(
+        McpOAuthConfig::new("https", "mcp.oneuptime.test", "test-signing-key"),
+        Arc::new(CimdResolver::new()),
+        Arc::new(InMemoryLiveAccessChecker::new()),
+        Arc::new(McpRateLimiter::new(Arc::new(
+            ou_cache::LocalCacheBackend::new(1000),
+        ))),
+    ));
+    let state = Arc::new(
+        McpState::with_components(
+            Arc::new(McpCatalog::build_from_schema_ir()),
+            oauth,
+            WritePolicy::default(),
+            Arc::new(InMemoryMcpBackend::new()),
+            api_keys,
+        )
+        .with_event_broadcaster(broadcaster),
+    );
+    let app = build_router(state);
+
+    // 1. Plain JSON body exceeding 64 KiB -> 413 Payload Too Large.
+    let big_pad = "a".repeat(OAUTH_REQUEST_BODY_LIMIT.bytes + 1024);
+    let oversized_plain = json!({
+        "url": "https://hooks.example.com/cb",
+        "extra": big_pad,
+    })
+    .to_string();
+    let plain_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp/webhooks")
+                .header(HEADER_X_API_KEY, "wh-limit-key")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(oversized_plain.clone()))?,
+        )
+        .await?;
+    assert_eq!(plain_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 2. Small compressed gzip bomb expanding past 64 KiB -> 413 Payload Too Large.
+    let mut enc = GzEncoder::new(Vec::new(), Compression::best());
+    enc.write_all(oversized_plain.as_bytes())?;
+    let gz_bomb = enc.finish()?;
+    assert!(
+        gz_bomb.len() < 4096,
+        "gzip bomb should be tiny on wire, got {} bytes",
+        gz_bomb.len()
+    );
+    let bomb_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp/webhooks")
+                .header(HEADER_X_API_KEY, "wh-limit-key")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CONTENT_ENCODING, "gzip")
+                .body(Body::from(gz_bomb))?,
+        )
+        .await?;
+    assert_eq!(bomb_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 3. Valid small gzipped webhook payload -> 201 Created.
+    let mut small_enc = GzEncoder::new(Vec::new(), Compression::default());
+    small_enc.write_all(br#"{"url":"https://hooks.example.com/ok"}"#)?;
+    let gz_ok = small_enc.finish()?;
+    let ok_resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp/webhooks")
+                .header(HEADER_X_API_KEY, "wh-limit-key")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CONTENT_ENCODING, "gzip")
+                .body(Body::from(gz_ok))?,
+        )
+        .await?;
+    assert_eq!(ok_resp.status(), StatusCode::CREATED);
     Ok(())
 }

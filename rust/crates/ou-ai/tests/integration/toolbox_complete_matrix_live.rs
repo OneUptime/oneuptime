@@ -1441,7 +1441,7 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
         .success
     );
 
-    // 3. add_incident_affected_resources & add_alert_affected_resources across ALL 17 AffectedKindSpec kinds!
+    // 3. add_incident_affected_resources & add_alert_affected_resources across ALL 17 AffectedKindSpec kinds (#16475)
     let all_kinds = [
         "Host",
         "Service",
@@ -1462,43 +1462,159 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
         "NetworkDevice",
     ];
     for kind in all_kinds {
-        // Exercises every AffectedKindSpec lookup arm (not-found is clean refusal on non-existent ID)
+        // Exercises every AffectedKindSpec lookup arm: non-existent UUID must produce a clean
+        // "Nothing was linked" refusal naming the missing ID (never silently linking or SQL-erroring).
+        let missing_id = Uuid::new_v4().to_string();
         let res = exec
             .execute_observability_tool(
                 &pstr,
                 "add_incident_affected_resources",
                 &args(json!({
                     "incidentId": inc_id,
-                    "resources": [{ "resourceType": kind, "resourceId": Uuid::new_v4().to_string() }]
+                    "affectedResources": [{ "resourceType": kind, "resourceId": missing_id }]
                 })),
             )
             .await;
-        assert!(res.is_ok() || res.is_err());
+        let err = match res {
+            Err(err) => err,
+            Ok(outcome) => {
+                return Err(format!(
+                    "expected non-existent {kind} ({missing_id}) to refuse linking, got Ok({outcome:?})"
+                )
+                .into());
+            }
+        };
+        assert!(
+            err.contains("Nothing was linked.")
+                && err.contains(&missing_id)
+                && err.contains("not found"),
+            "unexpected refusal for kind={kind}: {err}"
+        );
     }
-    assert!(exec
+
+    // Seed real Service & Host and verify partial-success linking persists DB join rows and
+    // reports both `linked` and `notLinked` concretely.
+    let seeded_svc: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Service" (version, "projectId", name, slug)
+           VALUES (1, $1, 'Checkout API', $2) RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .bind(format!("checkout-api-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let seeded_host: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Host" (version, "projectId", name, slug, "hostIdentifier")
+           VALUES (1, $1, 'web-01', $2, $2) RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .bind(format!("web-01-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let missing_extra = Uuid::new_v4().to_string();
+    let link_outcome = exec
         .execute_observability_tool(
             &pstr,
             "add_incident_affected_resources",
             &args(json!({
                 "incidentId": inc_id,
-                "resources": [{ "resourceType": "UnknownThing", "resourceId": Uuid::new_v4().to_string() }]
+                "affectedResources": [
+                    { "resourceType": "Service", "resourceId": seeded_svc.to_string() },
+                    { "resourceType": "Host", "resourceId": seeded_host.to_string() },
+                    { "resourceType": "Host", "resourceId": missing_extra }
+                ]
+            })),
+        )
+        .await?;
+    assert!(link_outcome.success, "{link_outcome:?}");
+    let link_json: Value = serde_json::from_str(&link_outcome.text)?;
+    let linked_arr = link_json["linked"]
+        .as_array()
+        .ok_or("expected linked array")?;
+    assert_eq!(linked_arr.len(), 2, "{link_json}");
+    let not_linked_arr = link_json["notLinked"]
+        .as_array()
+        .ok_or("expected notLinked array")?;
+    assert!(
+        not_linked_arr
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|msg| msg.contains(&missing_extra)),
+        "expected notLinked to name missing host {missing_extra}: {link_json}"
+    );
+    let inc_uuid = Uuid::parse_str(&inc_id)?;
+    let svc_join_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentService" WHERE "incidentId" = $1 AND "serviceId" = $2"#,
+    )
+    .bind(inc_uuid)
+    .bind(seeded_svc)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        svc_join_count, 1,
+        "IncidentService join row must be persisted"
+    );
+    let host_join_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentHost" WHERE "incidentId" = $1 AND "hostId" = $2"#,
+    )
+    .bind(inc_uuid)
+    .bind(seeded_host)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        host_join_count, 1,
+        "IncidentHost join row must be persisted"
+    );
+
+    let unknown_err = exec
+        .execute_observability_tool(
+            &pstr,
+            "add_incident_affected_resources",
+            &args(json!({
+                "incidentId": inc_id,
+                "affectedResources": [{ "resourceType": "UnknownThing", "resourceId": Uuid::new_v4().to_string() }]
             })),
         )
         .await
-        .is_err());
-    assert!(exec
+        .err()
+        .ok_or("expected unsupported resourceType error")?;
+    assert!(
+        unknown_err.contains("Unsupported resourceType 'UnknownThing'"),
+        "{unknown_err}"
+    );
+    let alert_mon_err = exec
         .execute_observability_tool(
             &pstr,
             "add_alert_affected_resources",
             &args(json!({
                 "alertId": alert_id,
-                "resources": [{ "resourceType": "Monitor", "resourceId": Uuid::new_v4().to_string() }]
+                "affectedResources": [{ "resourceType": "Monitor", "resourceId": Uuid::new_v4().to_string() }]
             })),
         )
         .await
-        .is_err());
+        .err()
+        .ok_or("expected Monitor-on-Alert refusal")?;
+    assert!(
+        alert_mon_err.contains("cannot be linked on Alert"),
+        "{alert_mon_err}"
+    );
 
-    // 4. All 12 setup actions dispatched through run_setup_action (empty args -> check refusal / clean result)
+    // 4. All 12 setup actions dispatched through run_setup_action with empty args must refuse
+    //    cleanly (`!outcome.success`) with non-empty messaging and create zero unexpected rows.
+    let monitors_before: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Monitor" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .fetch_one(&pool)
+            .await?;
+    let status_pages_before: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "StatusPage" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .fetch_one(&pool)
+            .await?;
+    let workflows_before: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Workflow" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .fetch_one(&pool)
+            .await?;
     for setup_tool in [
         "invite_people",
         "set_up_paging",
@@ -1516,8 +1632,43 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
         let outcome = exec
             .execute_observability_tool(&pstr, setup_tool, &args(json!({})))
             .await?;
-        assert!(!outcome.text.is_empty(), "{setup_tool} returned empty text");
+        assert!(
+            !outcome.success,
+            "{setup_tool} with empty {{}} args must fail validation/check, got success: {}",
+            outcome.text
+        );
+        assert!(
+            !outcome.text.is_empty(),
+            "{setup_tool} returned empty refusal text"
+        );
     }
+    let monitors_after: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Monitor" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .fetch_one(&pool)
+            .await?;
+    let status_pages_after: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "StatusPage" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .fetch_one(&pool)
+            .await?;
+    let workflows_after: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Workflow" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        monitors_after, monitors_before,
+        "empty setup actions must not create monitors"
+    );
+    assert_eq!(
+        status_pages_after, status_pages_before,
+        "empty setup actions must not create status pages"
+    );
+    assert_eq!(
+        workflows_after, workflows_before,
+        "empty setup actions must not create workflows"
+    );
 
     // 5. Code write repo resolution: 0 repos -> error; 1 repo -> auto-picked; 2 repos -> ambiguity error
     let pr_args = args(json!({

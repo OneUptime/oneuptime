@@ -8,8 +8,12 @@
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
+use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
-use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState};
+use ou_base_api::{
+    AuthResolver, InMemoryAuthResolver, PgAuthResolver, PgAuthSettings, ProjectAuthState,
+    SubscriptionPlan,
+};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{
     PgService, PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
@@ -233,5 +237,216 @@ async fn a_workflow_tools_refusal_says_its_status_code_and_what_it_means() -> Te
     .await?;
     assert!(failed, "{answer}");
     assert_refused(&answer, "add_alert_note", 402);
+    Ok(())
+}
+
+/// Live PostgreSQL regression test for `#16404` (`R2-T5-05`), porting Node's
+/// `McpApiKeyPlanCutoff.test.ts:294-338`:
+/// - `oneuptime_whoami` rejects invalid, revoked, blocked-project, and Free-plan API keys instead
+///   of swallowing `build_interaction_props` errors and returning `"Authenticated with OneUptime."`.
+/// - `PgApiKeyVerifier` preserves `402 PaymentRequired` plan-cutoff errors (with `SUGGESTION_402`)
+///   across `POST /mcp` CRUD tools, `oneuptime_whoami`, `GET /mcp/events`, and `POST /mcp/webhooks`.
+#[tokio::test]
+async fn pg_api_key_plan_cutoff_and_whoami_reject_invalid_blocked_and_free_keys() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let seed_project_key = |name: &'static str, plan_id: &'static str, is_blocked: bool| {
+        let pool = pool.clone();
+        async move {
+            let project_id = Uuid::new_v4();
+            let api_key_id = Uuid::new_v4();
+            let raw_key = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "Project" (
+                           "_id", version, name, slug, "isBlocked",
+                           "paymentProviderPlanId", "paymentProviderSubscriptionStatus"
+                       ) VALUES ($1, 1, $2, $3, $4, $5, 'active')"#,
+            )
+            .bind(project_id)
+            .bind(name)
+            .bind(format!("p-{}", project_id.simple()))
+            .bind(is_blocked)
+            .bind(plan_id)
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                    r#"INSERT INTO "ApiKey" ("_id", version, "projectId", name, slug, "apiKey", "expiresAt")
+                       VALUES ($1, 1, $2, 'MCP Key', $3, $4, $5)"#,
+                )
+                .bind(api_key_id)
+                .bind(project_id)
+                .bind(format!("k-{}", api_key_id.simple()))
+                .bind(raw_key)
+                .bind(Utc::now() + ChronoDuration::days(7))
+                .execute(&pool)
+                .await?;
+            sqlx::query(
+                    r#"INSERT INTO "ApiKeyPermission" ("_id", version, "projectId", "apiKeyId", permission, "isBlockPermission")
+                       VALUES ($1, 1, $2, $3, 'ProjectOwner', false)"#,
+                )
+                .bind(Uuid::new_v4())
+                .bind(project_id)
+                .bind(api_key_id)
+                .execute(&pool)
+                .await?;
+            Ok::<(Uuid, String), sqlx::Error>((project_id, raw_key.to_string()))
+        }
+    };
+
+    let (_free_pid, free_key) = seed_project_key("Free Co", "price_free_m", false).await?;
+    let (_growth_pid, growth_key) = seed_project_key("Growth Co", "price_growth_m", false).await?;
+    let (_blocked_pid, blocked_key) =
+        seed_project_key("Blocked Co", "price_growth_m", true).await?;
+    let unknown_key = Uuid::new_v4().to_string();
+
+    let settings = PgAuthSettings {
+        billing_enabled: true,
+        subscription_plans: vec![
+            SubscriptionPlan {
+                name: "Free".to_owned(),
+                monthly_plan_id: "price_free_m".to_owned(),
+                yearly_plan_id: "price_free_y".to_owned(),
+            },
+            SubscriptionPlan {
+                name: "Growth".to_owned(),
+                monthly_plan_id: "price_growth_m".to_owned(),
+                yearly_plan_id: "price_growth_y".to_owned(),
+            },
+        ],
+        mcp_oauth_enabled: true,
+        ..PgAuthSettings::default()
+    };
+    let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
+        pool.clone(),
+        settings,
+        "plan-cutoff-test-signing-key".to_owned(),
+    ));
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let backend = PgMcpBackend::with_auth_resolver(service, Arc::clone(&resolver));
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
+    let oauth = Arc::new(McpOAuthServer::new(
+        McpOAuthConfig::new(
+            "https",
+            "mcp.oneuptime.test",
+            "plan-cutoff-test-signing-key",
+        ),
+        Arc::new(CimdResolver::new()),
+        Arc::new(PgLiveAccessChecker::new(
+            pool.clone(),
+            Arc::clone(&resolver),
+        )),
+        Arc::new(McpRateLimiter::new(cache)),
+    ));
+    let state = Arc::new(
+        McpState::with_components(
+            Arc::new(McpCatalog::build_from_schema_ir()),
+            oauth,
+            WritePolicy::default(),
+            Arc::new(backend),
+            Arc::new(PgApiKeyVerifier::new(Arc::clone(&resolver))),
+        )
+        .with_project_event_guard(Arc::new(PgProjectEventAccessGuard::new(Arc::clone(
+            &resolver,
+        )))),
+    );
+    let app = build_router(state);
+
+    // 1. Free-plan API key gets 402 PaymentRequired + SUGGESTION_402 across CRUD tools AND whoami.
+    let fake_id = Uuid::new_v4().to_string();
+    for (tool, args) in [
+        ("list_incidents", json!({})),
+        ("get_incident", json!({ "id": fake_id })),
+        ("create_incident", json!({ "data": { "title": "Outage" } })),
+        (
+            "update_incident",
+            json!({ "id": fake_id, "data": { "title": "Slow" } }),
+        ),
+        ("delete_incident", json!({ "id": fake_id })),
+        ("oneuptime_whoami", json!({})),
+    ] {
+        let (failed, answer) = call(&app, &free_key, tool, args).await?;
+        assert!(failed, "{tool}: {answer}");
+        assert_refused(&answer, tool, 402);
+        assert!(
+            answer["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("API request failed: 402 -")),
+            "{tool}: {answer}"
+        );
+    }
+
+    // 2. Invalid, malformed, and blocked-project keys fail closed on oneuptime_whoami.
+    for (key, expected_status) in [
+        (unknown_key.as_str(), 401),
+        ("not-a-uuid", 401),
+        (blocked_key.as_str(), 403),
+    ] {
+        let (failed, answer) = call(&app, key, "oneuptime_whoami", json!({})).await?;
+        assert!(failed, "key={key}: {answer}");
+        assert_eq!(answer["statusCode"], json!(expected_status), "{answer}");
+        assert_eq!(answer["success"], json!(false), "{answer}");
+    }
+
+    // 3. Valid Growth-plan key succeeds on oneuptime_whoami and list_incidents.
+    let (failed, whoami_ok) = call(&app, &growth_key, "oneuptime_whoami", json!({})).await?;
+    assert!(!failed, "{whoami_ok}");
+    assert_eq!(whoami_ok["success"], json!(true));
+    assert_eq!(whoami_ok["projects"][0]["projectName"], json!("Growth Co"));
+    let (failed, list_ok) = call(&app, &growth_key, "list_incidents", json!({})).await?;
+    assert!(!failed, "{list_ok}");
+
+    // 4. /mcp/events and /mcp/webhooks preserve 402 for Free-plan key, 403 for blocked, 401 for unknown.
+    for (method, uri, body) in [
+        (Method::GET, "/mcp/events", Body::empty()),
+        (
+            Method::POST,
+            "/mcp/webhooks",
+            Body::from(r#"{"url":"https://hooks.example.com/e"}"#),
+        ),
+    ] {
+        let free_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method.clone())
+                    .uri(uri)
+                    .header(HEADER_X_API_KEY, &free_key)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(body)?,
+            )
+            .await?;
+        assert_eq!(
+            free_resp.status(),
+            StatusCode::PAYMENT_REQUIRED,
+            "{uri} must return 402 for Free-plan API key"
+        );
+        let parsed: Value =
+            serde_json::from_slice(&free_resp.into_body().collect().await?.to_bytes())?;
+        assert_eq!(parsed["error"], json!("payment_required"));
+    }
+
+    let blocked_events = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/mcp/events")
+                .header(HEADER_X_API_KEY, &blocked_key)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(blocked_events.status(), StatusCode::FORBIDDEN);
+    let invalid_events = app
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/mcp/events")
+                .header(HEADER_X_API_KEY, &unknown_key)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(invalid_events.status(), StatusCode::UNAUTHORIZED);
     Ok(())
 }

@@ -17,8 +17,13 @@
 //!   covered alert is handed off to `evaluate_rules_for_alert`.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_model_hooks::alert_feed::AlertFeedEventType;
+use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -368,10 +373,36 @@ pub fn build_report_lead(primary_alert_number: Option<&str>) -> String {
     }
 }
 
-/// Posts the completed investigation report to every non-private covered alert of `run_id`,
-/// skipping everything if read-audience narrowing was added while the run was in flight.
+/// Posts the completed investigation report to every non-private covered alert of `run_id`
+/// using the server's installed [`RecordFeeds`], skipping everything if read-audience
+/// narrowing was added while the run was in flight.
 pub async fn post_report_to_covered_alerts(
     pool: &PgPool,
+    project_id: Uuid,
+    run_id: Uuid,
+    primary_alert_id: Uuid,
+    report_markdown: &str,
+    completed_at: DateTime<Utc>,
+) {
+    let feeds = crate::remediation::installed_record_feeds();
+    post_report_to_covered_alerts_with_feeds(
+        pool,
+        &feeds,
+        project_id,
+        run_id,
+        primary_alert_id,
+        report_markdown,
+        completed_at,
+    )
+    .await;
+}
+
+/// Like [`post_report_to_covered_alerts`], posting each covered alert's `RootCause` feed
+/// entry through `feeds` so linked Slack, Microsoft Teams, Mattermost, and Matrix channels
+/// receive the update (#16411).
+pub async fn post_report_to_covered_alerts_with_feeds(
+    pool: &PgPool,
+    feeds: &RecordFeeds,
     project_id: Uuid,
     run_id: Uuid,
     primary_alert_id: Uuid,
@@ -420,23 +451,27 @@ pub async fn post_report_to_covered_alerts(
         }
     };
 
+    let db = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+
     for alert_id in eligible_ids {
-        // Post RootCause feed item + internal note, matching primary alert posting.
-        let feed_res = sqlx::query(
-            r#"INSERT INTO "AlertFeed" (
-                   "_id", "createdAt", "updatedAt", "version", "projectId", "alertId",
-                   "feedInfoInMarkdown", "alertFeedEventType", "displayColor", "postedAt", "aiRunId"
-               )
-               VALUES (gen_random_uuid(), $1, $1, 1, $2, $3, $4, 'RootCause', '#3b82f6', $1, $5)"#,
+        // Post RootCause feed item through RecordFeeds so workspace channels receive updates.
+        let record = WorkspaceRecord::new(
+            project_id.to_string(),
+            WorkspaceEventType::Alert,
+            alert_id.to_string(),
+        );
+        let entry = RecordEntry::new(
+            AlertFeedEventType::ROOT_CAUSE.as_str(),
+            shared_markdown.clone(),
         )
-        .bind(completed_at)
-        .bind(project_id)
-        .bind(alert_id)
-        .bind(&shared_markdown)
-        .bind(run_id)
-        .execute(pool)
-        .await;
-        if let Err(error) = feed_res {
+        .color("#3b82f6")
+        .at(completed_at)
+        .of_ai_run(&run_id.to_string())
+        .posted();
+        if let Err(error) = feeds.write_checked(&db, &record, entry).await {
             tracing::error!(%run_id, %alert_id, %error, "AI: could not post shared investigation feed item to covered alert");
         }
 

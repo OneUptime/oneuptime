@@ -16,7 +16,8 @@ use crate::investigation::release_first_responder_holds_in_pg_with_feed;
 use crate::investigation_report::did_not_finish;
 use crate::remediation::{
     approve_and_execute_suggestion_pg, compute_remediation_plan_fingerprint,
-    is_valid_plan_fingerprint, post_remediation_feed, PLAN_CHANGED_MESSAGE,
+    installed_record_feeds, is_valid_plan_fingerprint, post_remediation_feed_with_feeds,
+    PLAN_CHANGED_MESSAGE,
 };
 use crate::store::{
     AiInsightAction, AiRunRecord, AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate,
@@ -32,6 +33,8 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::InteractionProps;
+use ou_model_hooks::record_entries::RecordFeeds;
+use ou_model_hooks::DashboardUrl;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::sync::Arc;
@@ -917,7 +920,23 @@ pub(super) async fn auto_remediation_dismiss(
             updated.runbook_name_snapshot.as_deref(),
             opt_str(&body, "from"),
         );
-        post_remediation_feed(pool, pid, inc_uuid, al_uuid, run_uuid, &feed_markdown, now).await;
+        let feeds = state
+            .workspace_messaging
+            .as_ref()
+            .map_or_else(installed_record_feeds, |messaging| {
+                RecordFeeds::new(DashboardUrl::default(), Arc::clone(messaging))
+            });
+        let _ = post_remediation_feed_with_feeds(
+            pool,
+            &feeds,
+            pid,
+            inc_uuid,
+            al_uuid,
+            run_uuid,
+            &feed_markdown,
+            now,
+        )
+        .await;
         if let (Some(messaging), Ok(sid)) = (
             state.workspace_messaging.as_deref(),
             Uuid::parse_str(suggestion_id),

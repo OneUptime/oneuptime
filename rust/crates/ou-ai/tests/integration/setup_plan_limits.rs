@@ -7,12 +7,15 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ou_ai::agentic::ObservabilityToolExecutor;
 use ou_ai::setup_actions::plan_limits::{
     read_monitor_plan_refusal, read_status_page_plan_refusal, PlanLimits,
 };
 use ou_ai::setup_actions::status_page::PublishStatusPage;
 use ou_ai::setup_actions::website::SetUpWebsiteMonitoring;
 use ou_ai::setup_actions::{check_before_approval, PlannedCall, SetupActionContext, ToolRefusal};
+use ou_ai::toolbox::{PgClickHouseToolExecutor, ToolCallerContext};
+use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
     InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission, UserType,
@@ -379,5 +382,113 @@ async fn a_free_plan_with_its_status_page_is_told_before_the_card() -> TestResul
         read_status_page_plan_refusal(&context(&pool, project, props, false, true, page)).await?,
         None
     );
+    Ok(())
+}
+
+/// Regression for #16410: `PgClickHouseToolExecutor::writer_context` forwards live
+/// `billing_enabled`, `ServerProducts`, `public_origin`, and `PlanLimits` so setup actions
+/// dispatched through `run_setup_action` enforce Free-plan caps and disabled-product switches.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn toolbox_run_setup_action_enforces_billing_plan_limits_and_server_products() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project, user) = seed(&pool, Some(1)).await?;
+    let operational = seed_monitor_statuses(&pool, project).await?;
+    add_monitors(&pool, project, operational, "Website", 1).await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Existing Status', $3)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(format!("existing-sp-{project}"))
+    .execute(&pool)
+    .await?;
+
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let free_owner = owner(project, user, Some(PlanType::Free));
+    let caller = ToolCallerContext {
+        project_id: project,
+        user_id: Some(user),
+        ai_run_id: None,
+        allow_mutations: true,
+        shared_report_of: None,
+    };
+
+    // 1. Billing enabled on Free plan at cap -> publish_status_page is refused!
+    let billed_exec = PgClickHouseToolExecutor::new(pool.clone(), None, caller.clone())
+        .with_record_writer(Arc::clone(&pg_service), free_owner.clone())
+        .with_billing_enabled(true)
+        .with_public_origin(Some("https://status.example.test".to_string()))
+        .with_plan_limits(PlanLimits {
+            pay_as_you_go: Some(Arc::new(PayAsYouGoSays(true))),
+            ..PlanLimits::default()
+        });
+    let sp_args: Map<String, Value> = json!({ "name": "Second Status", "monitors": ["x"] })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let sp_outcome = billed_exec
+        .execute_observability_tool(&project.to_string(), "publish_status_page", &sp_args)
+        .await
+        .map_err(|e| format!("publish_status_page: {e}"))?;
+    assert!(!sp_outcome.success, "expected plan refusal: {sp_outcome:?}");
+    assert!(
+        sp_outcome
+            .text
+            .contains("maximum allowed status page limit for the free plan"),
+        "unexpected refusal text: {}",
+        sp_outcome.text
+    );
+    let sp_count: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "StatusPage" WHERE "projectId" = $1"#)
+            .bind(project)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(sp_count, 1, "no second status page may be created");
+
+    // 2. Billing enabled on Free plan at activeMonitorsLimit=1 -> set_up_website_monitoring refused!
+    let mon_args: Map<String, Value> = json!({ "name": "Second Site", "address": "example.com" })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let mon_outcome = billed_exec
+        .execute_observability_tool(&project.to_string(), "set_up_website_monitoring", &mon_args)
+        .await
+        .map_err(|e| format!("set_up_website_monitoring: {e}"))?;
+    assert!(
+        !mon_outcome.success,
+        "expected monitor cap refusal: {mon_outcome:?}"
+    );
+    assert!(
+        mon_outcome
+            .text
+            .contains("reached its plan's limit of 1 active monitor"),
+        "unexpected monitor refusal text: {}",
+        mon_outcome.text
+    );
+
+    // 3. ServerProducts disables StatusPage -> publish_status_page refused even with billing off!
+    let monitors_only = ServerProducts::new(Arc::clone(&pg_service), "monitors", false);
+    let product_gated_exec = PgClickHouseToolExecutor::new(pool.clone(), None, caller)
+        .with_record_writer(Arc::clone(&pg_service), free_owner)
+        .with_billing_enabled(false)
+        .with_server_products(Some(monitors_only));
+    let prod_outcome = product_gated_exec
+        .execute_observability_tool(&project.to_string(), "publish_status_page", &sp_args)
+        .await
+        .map_err(|e| format!("publish_status_page (product off): {e}"))?;
+    assert!(
+        !prod_outcome.success,
+        "expected product-off refusal: {prod_outcome:?}"
+    );
+    assert!(
+        prod_outcome.text.contains("Not done:"),
+        "expected product-off message: {}",
+        prod_outcome.text
+    );
+
     Ok(())
 }

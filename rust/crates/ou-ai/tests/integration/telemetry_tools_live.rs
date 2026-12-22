@@ -9,8 +9,13 @@ use ou_ai::{
     ClickHouseQueryClient, HttpClickHouseQueryClient, PgClickHouseToolExecutor,
     ProjectScopedToolExecutor, ToolCallerContext,
 };
+use ou_db_pg::{
+    InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission,
+};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -259,7 +264,7 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
                 metric(project, checkout, "http.server.duration", at),
                 metric(project, checkout, "container.cpu.usage", at),
                 metric(project, checkout, "network.transceiver.rx_power", at),
-                metric(project, checkout, "web.vital.lcp", at),
+                metric(project, checkout, "web_vital.lcp", at),
             ])
             .as_bytes(),
         )
@@ -557,5 +562,586 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
     )
     .await?;
     assert_eq!(chat["count"], json!(1), "{chat}");
+    Ok(())
+}
+
+fn label_scoped_viewer_props(
+    project: Uuid,
+    user: Uuid,
+    label_id: Uuid,
+    permissions: &[&str],
+) -> InteractionProps {
+    let mut perms_map = HashMap::new();
+    perms_map.insert(
+        project.to_string(),
+        UserTenantAccessPermission {
+            permissions: permissions
+                .iter()
+                .map(|p| UserPermission {
+                    permission: (*p).to_string(),
+                    label_ids: vec![label_id.to_string()],
+                    is_block_permission: false,
+                    scope: None,
+                    team_id: None,
+                    team_name: None,
+                })
+                .collect(),
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    InteractionProps {
+        tenant_id: Some(project.to_string()),
+        user_id: Some(user.to_string()),
+        user_tenant_access_permission: perms_map,
+        ..InteractionProps::default()
+    }
+}
+
+/// Regression for #16405: `lookup_threat_intel` deduplicates by `version` via `argMax`
+/// and excludes revoked, expired (`validUntil`), not-yet-valid (`validFrom`), and
+/// past-`retentionDate` rows while matching case-insensitively.
+#[tokio::test]
+async fn lookup_threat_intel_deduplicates_version_and_excludes_revoked_and_expired() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (ch_db, clickhouse) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&["ThreatIntelIndicatorItemV1"]).await?
+    );
+    let project: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'TI', $1) RETURNING "_id""#,
+    )
+    .bind(format!("ti-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+
+    let now = Utc::now();
+    let future = ch_time(now + Duration::hours(24));
+    let past = ch_time(now - Duration::hours(24));
+    let ret_future = (now + Duration::days(30))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let ret_past = (now - Duration::days(2))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let created = now.format("%Y-%m-%d %H:%M:%S").to_string();
+
+    let make_ti = |feed_id: &str,
+                   stix_id: &str,
+                   val: &str,
+                   version: u64,
+                   revoked: bool,
+                   valid_from: &str,
+                   valid_until: &str,
+                   retention: &str,
+                   confidence: i32| {
+        json!({
+            "_id": Uuid::new_v4().to_string(),
+            "projectId": project.to_string(),
+            "feedId": feed_id,
+            "feedName": "Threat Feed",
+            "stixId": stix_id,
+            "indicatorType": "domain-name",
+            "indicatorValue": val,
+            "indicatorName": "ioc",
+            "confidence": confidence,
+            "revoked": revoked,
+            "version": version,
+            "validFrom": valid_from,
+            "validUntil": valid_until,
+            "retentionDate": retention,
+            "createdAt": created,
+        })
+    };
+
+    let rows = vec![
+        // Revoked in v2 after being active in v1 -> MUST be excluded!
+        make_ti(
+            "f1",
+            "s-rev",
+            "revoked.evil",
+            1,
+            false,
+            &past,
+            &future,
+            &ret_future,
+            90,
+        ),
+        make_ti(
+            "f1",
+            "s-rev",
+            "revoked.evil",
+            2,
+            true,
+            &past,
+            &future,
+            &ret_future,
+            90,
+        ),
+        // Expired validUntil -> MUST be excluded!
+        make_ti(
+            "f1",
+            "s-exp",
+            "expired.evil",
+            1,
+            false,
+            &past,
+            &past,
+            &ret_future,
+            85,
+        ),
+        // Future validFrom -> MUST be excluded!
+        make_ti(
+            "f1",
+            "s-fut",
+            "future.evil",
+            1,
+            false,
+            &future,
+            &future,
+            &ret_future,
+            85,
+        ),
+        // Past retentionDate -> MUST be excluded!
+        make_ti(
+            "f1",
+            "s-ret",
+            "retained.evil",
+            1,
+            false,
+            &past,
+            &future,
+            &ret_past,
+            85,
+        ),
+        // Active, updated from confidence 50 (v1) to 95 (v2) -> MUST return single v2 row!
+        make_ti(
+            "f1",
+            "s-act",
+            "active.evil",
+            1,
+            false,
+            &past,
+            &future,
+            &ret_future,
+            50,
+        ),
+        make_ti(
+            "f1",
+            "s-act",
+            "active.evil",
+            2,
+            false,
+            &past,
+            &future,
+            &ret_future,
+            95,
+        ),
+    ];
+    clickhouse
+        .insert_json_each_row_bytes("ThreatIntelIndicatorItemV1", ndjson(&rows).as_bytes())
+        .await?;
+
+    let server = ch_db.server();
+    let reads: Arc<dyn ClickHouseQueryClient> = Arc::new(HttpClickHouseQueryClient::new(
+        server.base_url.clone(),
+        server.username.clone(),
+        server.password.clone(),
+        ch_db.database(),
+    )?);
+    let tools =
+        PgClickHouseToolExecutor::new(pool.clone(), Some(Arc::clone(&reads)), caller(project));
+
+    let res = answer(
+        &tools,
+        project,
+        "lookup_threat_intel",
+        json!({
+            "values": [
+                "revoked.evil",
+                "expired.evil",
+                "future.evil",
+                "retained.evil",
+                "ACTIVE.EVIL"
+            ]
+        }),
+    )
+    .await?;
+
+    assert_eq!(
+        res["count"],
+        json!(1),
+        "only active v2 row should match: {res}"
+    );
+    assert_eq!(res["indicators"][0]["indicatorValue"], json!("active.evil"));
+    assert_eq!(res["indicators"][0]["confidence"], json!(95));
+    Ok(())
+}
+
+/// Regression for #16406 & #16407: `query_rum_web_vitals`, `query_containers`, and
+/// `query_network_transceivers` match canonical metrics, scope by resource ID, group
+/// per container/interface, honor `sortBy`/`vital`/`interfaceName`, and enforce parent
+/// resource visibility under `viewer_resource_access`.
+#[tokio::test]
+async fn rum_containers_and_transceivers_scope_group_and_enforce_viewer_rbac() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (ch_db, clickhouse) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&["MetricItemV3"]).await?);
+    let project: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Scope', $1) RETURNING "_id""#,
+    )
+    .bind(format!("scope-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let user_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "User" (version, email, slug, "isEmailVerified") VALUES (1, $1, $2, TRUE) RETURNING "_id""#,
+    )
+    .bind(format!("viewer-{}@example.com", Uuid::new_v4().simple()))
+    .bind(format!("viewer-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let allowed_label: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Label" (version, "projectId", name, slug, color) VALUES (1, $1, 'Allowed', $2, '#00ff00') RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(format!("allowed-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let hidden_label: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Label" (version, "projectId", name, slug, color) VALUES (1, $1, 'Hidden', $2, '#ff0000') RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(format!("hidden-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+
+    // Seed two RUM apps (one labeled Allowed, one Hidden)
+    let app_a: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "RumApplication" (version, "projectId", name, slug, "appIdentifier") VALUES (1, $1, 'App A', $2, $2) RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(format!("app-a-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let app_b: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "RumApplication" (version, "projectId", name, slug, "appIdentifier") VALUES (1, $1, 'App B', $2, $2) RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(format!("app-b-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "RumApplicationLabel" ("rumApplicationId", "labelId") VALUES ($1, $2), ($3, $4)"#)
+        .bind(app_a)
+        .bind(allowed_label)
+        .bind(app_b)
+        .bind(hidden_label)
+        .execute(&pool)
+        .await?;
+
+    // Seed two DockerHosts (one Allowed, one Hidden)
+    let host_a: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "DockerHost" (version, "projectId", name, slug, "hostIdentifier") VALUES (1, $1, 'Host A', $2, $2) RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(format!("host-a-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let host_b: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "DockerHost" (version, "projectId", name, slug, "hostIdentifier") VALUES (1, $1, 'Host B', $2, $2) RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(format!("host-b-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DockerHostLabel" ("dockerHostId", "labelId") VALUES ($1, $2), ($3, $4)"#,
+    )
+    .bind(host_a)
+    .bind(allowed_label)
+    .bind(host_b)
+    .bind(hidden_label)
+    .execute(&pool)
+    .await?;
+
+    // Seed two NetworkDevices (one Allowed, one Hidden)
+    let dev_a: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "NetworkDevice" (version, "projectId", name, slug, hostname) VALUES (1, $1, 'Switch A', $2, 'sw-a.local') RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(format!("dev-a-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let dev_b: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "NetworkDevice" (version, "projectId", name, slug, hostname) VALUES (1, $1, 'Switch B', $2, 'sw-b.local') RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(format!("dev-b-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "NetworkDeviceLabel" ("networkDeviceId", "labelId") VALUES ($1, $2), ($3, $4)"#)
+        .bind(dev_a)
+        .bind(allowed_label)
+        .bind(dev_b)
+        .bind(hidden_label)
+        .execute(&pool)
+        .await?;
+
+    let at = Utc::now() - Duration::minutes(5);
+    let m_with_attrs = |entity: Uuid, name: &str, value: f64, attrs: Value| {
+        row(
+            project,
+            entity,
+            json!({
+                "name": name,
+                "time": ch_time(at),
+                "timeUnixNano": nanos(at),
+                "value": value,
+                "attributes": attrs,
+                "entityKeys": [],
+            }),
+        )
+    };
+
+    let metrics = vec![
+        // RUM Web Vitals (canonical underscore names!)
+        m_with_attrs(app_a, "web_vital.lcp", 1200.0, json!({})),
+        m_with_attrs(app_a, "web_vital.inp", 80.0, json!({})),
+        m_with_attrs(app_b, "web_vital.lcp", 9900.0, json!({})),
+        // Containers on Host A (api has higher CPU; worker has higher memory) and Host B (secret)
+        m_with_attrs(
+            host_a,
+            "container.cpu.utilization",
+            0.85,
+            json!({ "resource.container.name": "api", "resource.container.image.name": "api:1" }),
+        ),
+        m_with_attrs(
+            host_a,
+            "container.memory.percent",
+            30.0,
+            json!({ "resource.container.name": "api" }),
+        ),
+        m_with_attrs(
+            host_a,
+            "container.cpu.utilization",
+            0.20,
+            json!({ "resource.container.name": "worker", "resource.container.image.name": "worker:1" }),
+        ),
+        m_with_attrs(
+            host_a,
+            "container.memory.percent",
+            92.0,
+            json!({ "resource.container.name": "worker" }),
+        ),
+        m_with_attrs(
+            host_b,
+            "container.cpu.utilization",
+            0.99,
+            json!({ "resource.container.name": "secret-db" }),
+        ),
+        // Transceivers on Switch A (eth0, eth1) and Switch B (eth9)
+        m_with_attrs(
+            dev_a,
+            "network.transceiver.rx_power",
+            -4.5,
+            json!({ "interface.name": "eth0", "transceiver.name": "SFP-0" }),
+        ),
+        m_with_attrs(
+            dev_a,
+            "network.transceiver.rx_power",
+            -8.2,
+            json!({ "interface.name": "eth1", "transceiver.name": "SFP-1" }),
+        ),
+        m_with_attrs(
+            dev_b,
+            "network.transceiver.rx_power",
+            -22.0,
+            json!({ "interface.name": "eth9", "transceiver.name": "SFP-9" }),
+        ),
+    ];
+    clickhouse
+        .insert_json_each_row_bytes("MetricItemV3", ndjson(&metrics).as_bytes())
+        .await?;
+
+    let server = ch_db.server();
+    let reads: Arc<dyn ClickHouseQueryClient> = Arc::new(HttpClickHouseQueryClient::new(
+        server.base_url.clone(),
+        server.username.clone(),
+        server.password.clone(),
+        ch_db.database(),
+    )?);
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let project_tools =
+        PgClickHouseToolExecutor::new(pool.clone(), Some(Arc::clone(&reads)), caller(project));
+    let viewer_tools =
+        PgClickHouseToolExecutor::new(pool.clone(), Some(Arc::clone(&reads)), caller(project))
+            .with_viewer_resource_access(
+                Arc::clone(&pg_service),
+                label_scoped_viewer_props(
+                    project,
+                    user_id,
+                    allowed_label,
+                    &[
+                        "ReadRumApplication",
+                        "ReadDockerHost",
+                        "ReadNetworkDevice",
+                        "ReadMetric",
+                    ],
+                ),
+            );
+
+    // 1. RUM Web Vitals (#16406): canonical web_vital.*, app scoping, vital filter, viewer RBAC.
+    let rum_a = answer(
+        &project_tools,
+        project,
+        "query_rum_web_vitals",
+        json!({ "rumApplicationId": app_a.to_string(), "vital": "lcp" }),
+    )
+    .await?;
+    assert_eq!(rum_a["count"], json!(1), "{rum_a}");
+    assert_eq!(rum_a["webVitals"][0]["name"], json!("web_vital.lcp"));
+    assert_eq!(rum_a["webVitals"][0]["p75"].as_f64(), Some(1200.0));
+
+    let rum_a_inp = answer(
+        &viewer_tools,
+        project,
+        "query_rum_web_vitals",
+        json!({ "rumApplicationId": app_a.to_string(), "vital": "inp" }),
+    )
+    .await?;
+    assert_eq!(rum_a_inp["count"], json!(1), "{rum_a_inp}");
+    assert_eq!(rum_a_inp["webVitals"][0]["name"], json!("web_vital.inp"));
+
+    // Hidden RUM app denied for label-scoped viewer (both explicit ID and omitted ID)
+    let rum_denied = viewer_tools
+        .execute_observability_tool(
+            &project.to_string(),
+            "query_rum_web_vitals",
+            &json!({ "rumApplicationId": app_b.to_string() })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        )
+        .await;
+    assert!(
+        rum_denied.is_err(),
+        "hidden RumApplication must be denied: {rum_denied:?}"
+    );
+    let rum_omitted = answer(
+        &viewer_tools,
+        project,
+        "query_rum_web_vitals",
+        json!({ "vital": "lcp" }),
+    )
+    .await?;
+    assert_eq!(
+        rum_omitted["webVitals"][0]["p75"].as_f64(),
+        Some(1200.0),
+        "hidden app_b must not leak when rumApplicationId is omitted: {rum_omitted}"
+    );
+
+    // 2. Containers (#16407): resourceId scoping, per-container grouping, sortBy=memory, viewer RBAC.
+    let containers = answer(
+        &project_tools,
+        project,
+        "query_containers",
+        json!({
+            "resourceType": "DockerHost",
+            "resourceId": host_a.to_string(),
+            "sortBy": "memory"
+        }),
+    )
+    .await?;
+    assert_eq!(containers["count"], json!(2), "{containers}");
+    assert_eq!(
+        containers["containers"][0]["containerName"],
+        json!("worker")
+    );
+    assert_eq!(containers["containers"][1]["containerName"], json!("api"));
+
+    let host_denied = viewer_tools
+        .execute_observability_tool(
+            &project.to_string(),
+            "query_containers",
+            &json!({ "resourceType": "DockerHost", "resourceId": host_b.to_string() })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        )
+        .await;
+    assert!(
+        host_denied.is_err(),
+        "hidden DockerHost must be denied: {host_denied:?}"
+    );
+    let containers_omitted = answer(&viewer_tools, project, "query_containers", json!({})).await?;
+    let visible_containers: Vec<&str> = containers_omitted["containers"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|r| r["containerName"].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        !visible_containers.contains(&"secret-db"),
+        "hidden host_b container must not leak: {containers_omitted}"
+    );
+
+    // 3. Transceivers (#16407): networkDeviceId scoping, interfaceName filter, per-interface grouping, viewer RBAC.
+    let transceivers = answer(
+        &project_tools,
+        project,
+        "query_network_transceivers",
+        json!({ "networkDeviceId": dev_a.to_string(), "interfaceName": "ETH0" }),
+    )
+    .await?;
+    assert_eq!(transceivers["count"], json!(1), "{transceivers}");
+    assert_eq!(
+        transceivers["transceivers"][0]["interfaceName"],
+        json!("eth0")
+    );
+    assert_eq!(
+        transceivers["transceivers"][0]["transceiverName"],
+        json!("SFP-0")
+    );
+    assert_eq!(
+        transceivers["transceivers"][0]["networkDeviceId"],
+        json!(dev_a.to_string())
+    );
+
+    let dev_denied = viewer_tools
+        .execute_observability_tool(
+            &project.to_string(),
+            "query_network_transceivers",
+            &json!({ "networkDeviceId": dev_b.to_string() })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        )
+        .await;
+    assert!(
+        dev_denied.is_err(),
+        "hidden NetworkDevice must be denied: {dev_denied:?}"
+    );
+    let transceivers_omitted = answer(
+        &viewer_tools,
+        project,
+        "query_network_transceivers",
+        json!({}),
+    )
+    .await?;
+    let visible_ifaces: Vec<&str> = transceivers_omitted["transceivers"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|r| r["interfaceName"].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        !visible_ifaces.contains(&"eth9"),
+        "hidden dev_b transceiver must not leak: {transceivers_omitted}"
+    );
+
     Ok(())
 }

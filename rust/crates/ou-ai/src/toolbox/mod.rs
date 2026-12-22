@@ -8,6 +8,7 @@ mod backends;
 mod clickhouse_analytics;
 mod clickhouse_tools;
 mod data_obs_and_rules;
+mod data_security_ai_fix;
 mod data_security_writes;
 mod executor;
 mod metadata;

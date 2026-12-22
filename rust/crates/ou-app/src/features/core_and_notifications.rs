@@ -9,6 +9,7 @@ use ou_admin::admin_configuration::AdminConfigSnapshot;
 use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::HealthThresholds;
 use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState, HealthSettings};
+use ou_analytics_api::read_scope::{PgResourceScopeStore, ReadScopes};
 use ou_auth::pg_store::PgIdentityStore;
 use ou_base_api::{
     permission_snapshot_router, AuthResolver, BaseApiConfig, BaseApiRouter,
@@ -404,11 +405,16 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
     // per-run limits capped at the chat app's 25-minute window.
     let chat_ai_core = build_ai_core(context);
     let chat_ai_ch = ai_clickhouse_query_client(env, &context.datastores.clickhouse);
-    let chat_ai_tools: Arc<dyn ou_ai::ObservabilityToolExecutor> =
-        Arc::new(ou_ai::ProjectScopedToolExecutor::new(
+    let chat_ai_telemetry_scopes = Arc::new(ReadScopes::new(Arc::new(PgResourceScopeStore::new(
+        context.datastores.postgres.clone(),
+    ))));
+    let chat_ai_tools: Arc<dyn ou_ai::ObservabilityToolExecutor> = Arc::new(
+        ou_ai::ProjectScopedToolExecutor::new(
             context.datastores.postgres.clone(),
             chat_ai_ch.clone(),
-        ));
+        )
+        .with_telemetry_read_scopes(chat_ai_telemetry_scopes),
+    );
     let chat_ai_run_limits: Arc<dyn ou_ai::run_limits::AiRunLimitsSource> = Arc::new(
         ou_ai::run_limits::PgAiRunLimitsReader::new(context.datastores.postgres.clone())
             .with_dashboard_url(Some(chat_ai_core.dashboard_url.clone())),

@@ -10,13 +10,33 @@ use crate::auto_remediation::runbook_start::{start_runbook, RunbookStart};
 use crate::auto_remediation::suggestion::Subject;
 use crate::AiError;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_db_pg::DbError;
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
+use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_model_hooks::alert_feed::AlertFeedEventType;
+use ou_model_hooks::incident_feed::IncidentFeedEventType;
+use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use ou_telemetry::exception::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
+use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
+
+static INSTALLED_RECORD_FEEDS: OnceLock<RecordFeeds> = OnceLock::new();
+
+/// Installs the server's process-wide [`RecordFeeds`] (carrying `DashboardUrl` and
+/// `WorkspaceMessaging`) so remediation and covered-alert feed writers post to Slack,
+/// Microsoft Teams, Mattermost, and Matrix channels (#16411).
+pub fn install_record_feeds(feeds: RecordFeeds) -> bool {
+    INSTALLED_RECORD_FEEDS.set(feeds).is_ok()
+}
+
+/// Returns the installed process-wide [`RecordFeeds`], or `RecordFeeds::default()` when none
+/// was installed (e.g. in standalone unit tests).
+pub fn installed_record_feeds() -> RecordFeeds {
+    INSTALLED_RECORD_FEEDS.get().cloned().unwrap_or_default()
+}
 
 /// Exact hex length of Node's `REMEDIATION_PLAN_FINGERPRINT_LENGTH`.
 pub const REMEDIATION_PLAN_FINGERPRINT_LENGTH: usize = 16;
@@ -844,7 +864,67 @@ pub(crate) fn refusal_of_plan(plan: Option<&Value>) -> Option<String> {
     })
 }
 
-/// Posts a markdown line onto `"IncidentFeed"` or `"AlertFeed"`.
+/// Posts a markdown line onto `"IncidentFeed"` or `"AlertFeed"` through [`RecordFeeds`]
+/// (so linked Slack, Microsoft Teams, Mattermost, and Matrix channels receive the update)
+/// and logs any database write error (#16411). Returns `true` when the feed entry was written.
+#[allow(clippy::too_many_arguments)]
+pub async fn post_remediation_feed_with_feeds(
+    pool: &PgPool,
+    feeds: &RecordFeeds,
+    project_id: Uuid,
+    incident_id: Option<Uuid>,
+    alert_id: Option<Uuid>,
+    ai_run_id: Option<Uuid>,
+    markdown: &str,
+    now: DateTime<Utc>,
+) -> bool {
+    let (event_type, record_id, feed_event) = if let Some(inc_id) = incident_id {
+        (
+            WorkspaceEventType::Incident,
+            inc_id,
+            IncidentFeedEventType::AUTO_REMEDIATION.as_str(),
+        )
+    } else if let Some(al_id) = alert_id {
+        (
+            WorkspaceEventType::Alert,
+            al_id,
+            AlertFeedEventType::AUTO_REMEDIATION.as_str(),
+        )
+    } else {
+        return false;
+    };
+
+    let db = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let record = WorkspaceRecord::new(project_id.to_string(), event_type, record_id.to_string());
+    let mut entry = RecordEntry::new(feed_event, markdown.to_string())
+        .color("#6366f1")
+        .at(now)
+        .posted();
+    if let Some(run_id) = ai_run_id {
+        entry = entry.of_ai_run(&run_id.to_string());
+    }
+
+    match feeds.write_checked(&db, &record, entry).await {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::error!(
+                %project_id,
+                ?incident_id,
+                ?alert_id,
+                ?ai_run_id,
+                %error,
+                "AI: could not post remediation feed entry"
+            );
+            false
+        }
+    }
+}
+
+/// Posts a markdown line onto `"IncidentFeed"` or `"AlertFeed"` using the server's
+/// installed [`RecordFeeds`].
 pub async fn post_remediation_feed(
     pool: &PgPool,
     project_id: Uuid,
@@ -854,39 +934,16 @@ pub async fn post_remediation_feed(
     markdown: &str,
     now: DateTime<Utc>,
 ) {
-    if let Some(inc_id) = incident_id {
-        let _ = sqlx::query(
-            r#"INSERT INTO "IncidentFeed" (
-                   "_id", "createdAt", "updatedAt", "version", "projectId", "incidentId",
-                   "feedInfoInMarkdown", "incidentFeedEventType", "displayColor",
-                   "postedAt", "aiRunId"
-               )
-               VALUES ($1, $2, $2, 1, $3, $4, $5, 'AutoRemediation', '#6366f1', $2, $6)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(now)
-        .bind(project_id)
-        .bind(inc_id)
-        .bind(markdown)
-        .bind(ai_run_id)
-        .execute(pool)
-        .await;
-    } else if let Some(al_id) = alert_id {
-        let _ = sqlx::query(
-            r#"INSERT INTO "AlertFeed" (
-                   "_id", "createdAt", "updatedAt", "version", "projectId", "alertId",
-                   "feedInfoInMarkdown", "alertFeedEventType", "displayColor",
-                   "postedAt", "aiRunId"
-               )
-               VALUES ($1, $2, $2, 1, $3, $4, $5, 'AutoRemediation', '#6366f1', $2, $6)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(now)
-        .bind(project_id)
-        .bind(al_id)
-        .bind(markdown)
-        .bind(ai_run_id)
-        .execute(pool)
-        .await;
-    }
+    let feeds = installed_record_feeds();
+    let _ = post_remediation_feed_with_feeds(
+        pool,
+        &feeds,
+        project_id,
+        incident_id,
+        alert_id,
+        ai_run_id,
+        markdown,
+        now,
+    )
+    .await;
 }

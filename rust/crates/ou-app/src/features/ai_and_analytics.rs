@@ -35,6 +35,8 @@ use ou_mcp::{
     PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend, PgMcpOAuthStore,
     PgProjectDirectory, PgProjectEventAccessGuard, WritePolicy,
 };
+use ou_model_hooks::record_entries::RecordFeeds;
+use ou_model_hooks::DashboardUrl;
 use ou_runbook::{DefaultWorkerStepExecutor, PgRunbookServerState, ServerSecurityConfig};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, McpOAuthRateLimitConfig, RateLimitStore,
@@ -494,6 +496,12 @@ fn build_ai_pipeline_state(
     // with the app's repository readers and read audience (#14464).
     let repo_readers = repository_readers(context);
     ou_ai::code_reads::install_repository_readers(Arc::new(repo_readers.clone()));
+    // Route remediation and covered-alert feed notes through RecordFeeds so Slack, Microsoft
+    // Teams, Mattermost, and Matrix channels receive updates (#16411).
+    ou_ai::remediation::install_record_feeds(RecordFeeds::new(
+        DashboardUrl::from_env(context.env),
+        Arc::new(context.database.workspace_messaging()),
+    ));
     // Ask AI's docs search/read, chat code writes, and Data Security cloud responses (#16084).
     crate::ai_startup_backends::install_ai_toolbox_backends(
         &context.files.app(),

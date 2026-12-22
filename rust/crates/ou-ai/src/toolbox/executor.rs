@@ -79,6 +79,8 @@ pub struct PgClickHouseToolExecutor {
         Option<Arc<dyn crate::incidents_tool_reads::IncidentsToolReader>>,
     /// What reads connected code repositories, when not the ones the server installed.
     pub(super) code_readers: Option<Arc<crate::code_task::RepositoryReaders>>,
+    /// Code task starter & gate state for Data Security AI fixes (`fix_data_security_issue_with_ai`).
+    pub(super) code_tasks: Option<Arc<crate::code_task::CodeTaskApiState>>,
     /// What searches/reads OneUptime documentation (`search_docs`, `read_docs`), when not the
     /// process-wide reader installed by `ou-app`.
     pub(super) docs_tool_reader: Option<Arc<dyn crate::docs_tool_reads::DocsToolReader>>,
@@ -99,6 +101,14 @@ pub struct PgClickHouseToolExecutor {
     pub(super) reads_company_ai_chats: bool,
     /// Relays on-call policy runs created by `page_on_call_policy` into the record's feed.
     pub(super) run_feed: OnCallRunFeedRelay,
+    /// Whether deployment billing / plan limits are active (`BILLING_ENABLED`) for setup actions.
+    pub(super) billing_enabled: bool,
+    /// Which server products are switched on; `None` when not restricted.
+    pub(super) products: Option<ou_db_pg::server_products::ServerProducts>,
+    /// Public dashboard origin URL used by setup actions when building links.
+    pub(super) public_origin: Option<String>,
+    /// Deployment plan limits enforced by setup actions when `billing_enabled` is `true`.
+    pub(super) plan_limits: crate::setup_actions::plan_limits::PlanLimits,
 }
 
 /// Structured ClickHouse `SELECT` query executed by [`PgClickHouseToolExecutor::run_ch_select`].
@@ -179,6 +189,7 @@ impl PgClickHouseToolExecutor {
             cloud_live_reader: None,
             incidents_tool_reader: None,
             code_readers: None,
+            code_tasks: None,
             docs_tool_reader: None,
             code_writer: None,
             data_store_responder: None,
@@ -186,6 +197,10 @@ impl PgClickHouseToolExecutor {
             live_reads: Arc::default(),
             reads_company_ai_chats: false,
             run_feed: OnCallRunFeedRelay::default(),
+            billing_enabled: false,
+            products: None,
+            public_origin: None,
+            plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
         }
     }
 
@@ -309,6 +324,14 @@ impl PgClickHouseToolExecutor {
         self
     }
 
+    /// Starts Data Security AI code-fix tasks through `code_tasks` (running `CodeTaskGate`,
+    /// valid `CodeFixTaskType`, and full task context).
+    #[must_use]
+    pub fn with_code_tasks(mut self, code_tasks: Arc<crate::code_task::CodeTaskApiState>) -> Self {
+        self.code_tasks = Some(code_tasks);
+        self
+    }
+
     /// Searches and reads OneUptime documentation through `reader` rather than the server's.
     #[must_use]
     pub fn with_docs_tool_reader(
@@ -356,6 +379,40 @@ impl PgClickHouseToolExecutor {
         props: ou_db_pg::InteractionProps,
     ) -> Self {
         self.writer = Some(ToolRecordWriter { service, props });
+        self
+    }
+
+    /// Configures whether billing and Free/plan caps are enforced for setup actions (#16410).
+    #[must_use]
+    pub fn with_billing_enabled(mut self, enabled: bool) -> Self {
+        self.billing_enabled = enabled;
+        self
+    }
+
+    /// Configures which server products are enabled for setup actions (#16410).
+    #[must_use]
+    pub fn with_server_products(
+        mut self,
+        products: Option<ou_db_pg::server_products::ServerProducts>,
+    ) -> Self {
+        self.products = products;
+        self
+    }
+
+    /// Configures the public dashboard origin URL for setup actions (#16410).
+    #[must_use]
+    pub fn with_public_origin(mut self, public_origin: Option<String>) -> Self {
+        self.public_origin = public_origin;
+        self
+    }
+
+    /// Configures plan limits and pay-as-you-go checks for setup actions (#16410).
+    #[must_use]
+    pub fn with_plan_limits(
+        mut self,
+        plan_limits: crate::setup_actions::plan_limits::PlanLimits,
+    ) -> Self {
+        self.plan_limits = plan_limits;
         self
     }
 
@@ -748,13 +805,30 @@ impl PgClickHouseToolExecutor {
 /// The production [`ObservabilityToolExecutor`] of `AiState`, shared by every project: each call
 /// runs read-only on PostgreSQL and ClickHouse for the project it names, as a
 /// [`PgClickHouseToolExecutor`] with no user, no AI run and no writes (#14408).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ProjectScopedToolExecutor {
     pub(super) pool: PgPool,
     pub(super) clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
     /// Whether the company AI tools' chats are read too
     /// ([`PgClickHouseToolExecutor::reading_company_ai_chats`]).
     pub(super) reads_company_ai_chats: bool,
+    /// Resolves per-viewer telemetry scopes (label-scoped / owner-scoped permissions) when
+    /// running through [`ObservabilityToolExecutor::for_viewer`] (#16409).
+    pub(super) telemetry_read_scopes:
+        Option<Arc<dyn crate::telemetry_read_scope::TelemetryReadScopes>>,
+}
+
+impl std::fmt::Debug for ProjectScopedToolExecutor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProjectScopedToolExecutor")
+            .field("has_clickhouse", &self.clickhouse.is_some())
+            .field("reads_company_ai_chats", &self.reads_company_ai_chats)
+            .field(
+                "has_telemetry_read_scopes",
+                &self.telemetry_read_scopes.is_some(),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl ProjectScopedToolExecutor {
@@ -765,6 +839,7 @@ impl ProjectScopedToolExecutor {
             pool,
             clickhouse,
             reads_company_ai_chats: false,
+            telemetry_read_scopes: None,
         }
     }
 
@@ -773,6 +848,18 @@ impl ProjectScopedToolExecutor {
     #[must_use]
     pub fn reading_company_ai_chats(mut self) -> Self {
         self.reads_company_ai_chats = true;
+        self
+    }
+
+    /// Attaches live per-viewer telemetry read scope resolution so label-scoped and
+    /// owner-scoped viewers (e.g., ChatOps users in Slack/Teams) can query telemetry for
+    /// their permitted resources while inaccessible resources remain filtered out (#16409).
+    #[must_use]
+    pub fn with_telemetry_read_scopes(
+        mut self,
+        scopes: Arc<dyn crate::telemetry_read_scope::TelemetryReadScopes>,
+    ) -> Self {
+        self.telemetry_read_scopes = Some(scopes);
         self
     }
 
@@ -832,7 +919,7 @@ impl ObservabilityToolExecutor for ProjectScopedToolExecutor {
                 self.pool.clone(),
                 service,
                 self.clickhouse.clone(),
-                None,
+                self.telemetry_read_scopes.clone(),
                 props,
                 project_id,
             ),
