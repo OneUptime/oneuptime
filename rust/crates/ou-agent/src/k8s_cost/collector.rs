@@ -376,7 +376,7 @@ pub(super) fn build_k8s_discovery_client(ca_path: &str) -> AgentResult<Client> {
         .unwrap_or_default()
         .into_iter()
         .fold(
-            Client::builder()
+            crate::framework::agent_http_builder()
                 .timeout(Duration::from_secs(15))
                 .no_proxy(),
             reqwest::ClientBuilder::add_root_certificate,

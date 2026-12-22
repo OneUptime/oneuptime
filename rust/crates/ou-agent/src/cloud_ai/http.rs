@@ -250,7 +250,7 @@ pub fn cloud_transport(env: &EnvSource) -> Result<CloudTransport, String> {
         false,
     )
     .map_err(|error| format!("the agent could not build its HTTP client: {error}"))?;
-    let direct = reqwest::Client::builder()
+    let direct = crate::framework::agent_http_builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .pool_max_idle_per_host(0)

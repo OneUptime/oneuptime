@@ -171,7 +171,7 @@ impl ProxmoxClient {
 
     /// Constructs a new `ProxmoxClient`, optionally trusting a custom PEM CA bundle (`PVE_CA_FILE`).
     pub fn new_with_ca(config: ProxmoxClientConfig, ca_file: Option<&str>) -> AgentResult<Self> {
-        let mut builder = Client::builder()
+        let mut builder = crate::framework::agent_http_builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(config.timeout);
         if let Some(ca_path) = ca_file.map(str::trim).filter(|p| !p.is_empty()) {

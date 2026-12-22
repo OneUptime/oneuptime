@@ -7,9 +7,10 @@ use crate::otlp::OtlpExporter;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
+use ou_http_kit::trusting_process_roots;
 use reqwest::{redirect, Client, NoProxy, Proxy};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::watch;
@@ -165,6 +166,31 @@ pub fn is_redirect_refused_error(err: &reqwest::Error) -> bool {
     false
 }
 
+/// Returns a `reqwest::ClientBuilder` trusting Mozilla's bundled web PKI roots,
+/// `NODE_EXTRA_CA_CERTS` (`ou_http_kit::trusting_process_roots`), and the host OS
+/// native CA store / `SSL_CERT_FILE` / `SSL_CERT_DIR` (`rustls_native_certs`),
+/// matching both Go `agents/InfrastructureAgent` and Node `--use-openssl-ca`.
+pub(crate) fn agent_http_builder() -> reqwest::ClientBuilder {
+    static NATIVE_CERTS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
+    let native = NATIVE_CERTS.get_or_init(|| {
+        let loaded = rustls_native_certs::load_native_certs();
+        if !loaded.errors.is_empty() {
+            tracing::debug!(
+                count = loaded.errors.len(),
+                "some OS native CA certificates could not be loaded"
+            );
+        }
+        loaded.certs.into_iter().map(|c| c.to_vec()).collect()
+    });
+    native
+        .iter()
+        .filter_map(|der| reqwest::Certificate::from_der(der).ok())
+        .fold(
+            trusting_process_roots(Client::builder()),
+            reqwest::ClientBuilder::add_root_certificate,
+        )
+}
+
 /// Builds a pooled `reqwest::Client` configured with `same_server_redirect_policy`,
 /// timeout, and optional proxy URL (honoring `NO_PROXY` / `no_proxy` from env).
 pub fn build_http_client(
@@ -177,7 +203,7 @@ pub fn build_http_client(
     } else {
         redirect::Policy::none()
     };
-    let mut builder = Client::builder().timeout(timeout).redirect(policy);
+    let mut builder = agent_http_builder().timeout(timeout).redirect(policy);
     if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|p| !p.is_empty()) {
         let mut proxy = Proxy::all(raw_proxy).map_err(http_error("invalid proxy URL"))?;
         if let Some(no_proxy) = NoProxy::from_env() {
@@ -205,7 +231,7 @@ pub fn build_http_client_with_proxy(
     } else {
         redirect::Policy::none()
     };
-    let mut builder = Client::builder()
+    let mut builder = agent_http_builder()
         .timeout(timeout)
         .redirect(policy)
         .no_proxy();
@@ -245,7 +271,7 @@ pub fn build_in_cluster_http_client(
     } else {
         redirect::Policy::none()
     };
-    Client::builder()
+    agent_http_builder()
         .timeout(timeout)
         .redirect(policy)
         .no_proxy()
@@ -516,7 +542,10 @@ impl Drop for PanicStatusGuard {
 mod tests {
     use super::*;
     use crate::otlp::OtlpExporterConfig;
+    use ou_http_kit::testing::{run_again, TestCa};
     use std::future::IntoFuture;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::TlsAcceptor;
 
     #[derive(Clone, Copy)]
     enum Mode {
@@ -862,6 +891,79 @@ mod tests {
             true,
         )
         .is_err());
+        Ok(())
+    }
+
+    async fn serve_one_https_ok(
+        ca: &TestCa,
+    ) -> Result<(u16, tokio::task::JoinHandle<()>), Box<dyn std::error::Error + Send + Sync>> {
+        let server_cfg = Arc::new(ca.server_config(&["localhost", "127.0.0.1"])?);
+        let acceptor = TlsAcceptor::from(server_cfg);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let handle = tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                if let Ok(mut tls) = acceptor.accept(stream).await {
+                    let mut buf = [0u8; 1024];
+                    let _ = tls.read(&mut buf).await;
+                    let _ = tls
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        )
+                        .await;
+                    let _ = tls.shutdown().await;
+                }
+            }
+        });
+        Ok((port, handle))
+    }
+
+    #[tokio::test]
+    async fn agent_http_clients_trust_node_extra_ca_certs_and_ssl_cert_file(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if let Ok(url) = std::env::var("OU_AGENT_TEST_TLS_URL") {
+            let client = build_http_client(None, Duration::from_secs(5), false)?;
+            let resp = client.get(&url).send().await?;
+            assert_eq!(resp.status(), reqwest::StatusCode::OK);
+            assert_eq!(resp.text().await?, "ok");
+            return Ok(());
+        }
+
+        // 1. NODE_EXTRA_CA_CERTS trusted by build_http_client.
+        let ca1 = TestCa::new("OneUptime Agent Extra CA")?;
+        let pem1 = ca1.pem_file()?;
+        let (port1, server1) = serve_one_https_ok(&ca1).await?;
+        let url1 = format!("https://127.0.0.1:{port1}/health");
+        run_again(
+            "framework::tests::agent_http_clients_trust_node_extra_ca_certs_and_ssl_cert_file",
+            &[
+                ("OU_AGENT_TEST_TLS_URL", url1.into()),
+                (
+                    "NODE_EXTRA_CA_CERTS",
+                    pem1.path().as_os_str().to_os_string(),
+                ),
+            ],
+            &["SSL_CERT_FILE", "SSL_CERT_DIR"],
+        )
+        .await?;
+        let _ = server1.await;
+
+        // 2. SSL_CERT_FILE trusted by build_http_client (Go InfrastructureAgent parity).
+        let ca2 = TestCa::new("OneUptime Agent OpenSSL CA")?;
+        let pem2 = ca2.pem_file()?;
+        let (port2, server2) = serve_one_https_ok(&ca2).await?;
+        let url2 = format!("https://127.0.0.1:{port2}/health");
+        run_again(
+            "framework::tests::agent_http_clients_trust_node_extra_ca_certs_and_ssl_cert_file",
+            &[
+                ("OU_AGENT_TEST_TLS_URL", url2.into()),
+                ("SSL_CERT_FILE", pem2.path().as_os_str().to_os_string()),
+            ],
+            &["NODE_EXTRA_CA_CERTS", "SSL_CERT_DIR"],
+        )
+        .await?;
+        let _ = server2.await;
+
         Ok(())
     }
 }
