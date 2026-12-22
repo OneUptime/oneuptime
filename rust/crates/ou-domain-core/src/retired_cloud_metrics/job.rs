@@ -177,7 +177,7 @@ async fn write_while_unchanged(
 ) -> Result<bool, sqlx::Error> {
     // `table` and `column` are this module's own names, never a caller's.
     let written: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"UPDATE "{table}" SET "{column}" = $1 WHERE "_id" = $2 AND "{column}" = $3::jsonb RETURNING "_id""#
+        r#"UPDATE "{table}" SET "{column}" = $1 WHERE "_id" = $2 AND "deletedAt" IS NULL AND "{column}" = $3::jsonb RETURNING "_id""#
     )))
     .bind(value)
     .bind(id)
@@ -194,10 +194,10 @@ async fn tell(deps: &ExecutorDeps, feed: FeedTable, item: FeedItem, failure: Str
     }
 }
 
-/// A page of the Metrics monitors whose steps name one of the two, after `last_id`.
+/// A page of the Metrics monitors not deleted whose steps name one of the two, after `last_id`.
 async fn monitor_page(pool: &PgPool, last_id: Option<Uuid>) -> Result<Vec<StoredRow>, sqlx::Error> {
     let rows: Vec<(Uuid, Uuid, Option<Value>)> = sqlx::query_as(
-        r#"SELECT "_id", "projectId", "monitorSteps" FROM "Monitor" WHERE "monitorSteps" IS NOT NULL AND "monitorType" = $2 AND ("monitorSteps"::text LIKE $3 OR "monitorSteps"::text LIKE $4) AND ($5::uuid IS NULL OR "_id" > $5) ORDER BY "_id" ASC LIMIT $1"#,
+        r#"SELECT "_id", "projectId", "monitorSteps" FROM "Monitor" WHERE "monitorSteps" IS NOT NULL AND "deletedAt" IS NULL AND "monitorType" = $2 AND ("monitorSteps"::text LIKE $3 OR "monitorSteps"::text LIKE $4) AND ($5::uuid IS NULL OR "_id" > $5) ORDER BY "_id" ASC LIMIT $1"#,
     )
     .bind(PAGE_SIZE)
     .bind(METRICS)

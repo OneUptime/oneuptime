@@ -479,7 +479,7 @@ fn master_api_key_matches(
     }
     let under = |secret: &str| legacy_hash_bare(&presented, secret);
     timing_safe_equal(&under(secret), kept)
-        || previous.is_some_and(|previous| timing_safe_equal(&under(previous), stored))
+        || previous.is_some_and(|previous| timing_safe_equal(&under(previous), kept))
 }
 
 /// How the server keeps an API key, a project's or the master one (Node's
@@ -853,4 +853,37 @@ pub fn register_executors(
     cloud_tags::register_executors(registry, deps);
     retired_cloud_metrics::register_executors(registry, deps);
     telemetry_ingestion_budget_metrics::register_executors(registry, deps);
+}
+
+#[cfg(test)]
+mod master_api_key_tests {
+    use super::*;
+
+    #[test]
+    fn master_api_key_matches_trims_stored_hash_under_previous_secret() {
+        let key = "12345678-1234-4123-8123-123456789abc";
+        let old_secret = "old-encryption-secret";
+        let new_secret = "new-encryption-secret";
+        let old_hash = api_key_hash(key, old_secret);
+        let padded_old_hash = format!("  {old_hash}\n");
+
+        assert!(master_api_key_matches(
+            &format!("  {}  ", key.to_ascii_uppercase()),
+            &padded_old_hash,
+            new_secret,
+            Some(old_secret),
+        ));
+        assert!(!master_api_key_matches(
+            key,
+            &padded_old_hash,
+            new_secret,
+            Some("wrong-previous-secret"),
+        ));
+        assert!(!master_api_key_matches(
+            key,
+            &padded_old_hash,
+            new_secret,
+            None,
+        ));
+    }
 }

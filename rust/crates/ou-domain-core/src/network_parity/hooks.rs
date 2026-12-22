@@ -868,9 +868,17 @@ impl ModelHooks for NetworkAlertPolicyHooks {
             json_uuid_field(&created_row, "projectId"),
         ) {
             let mut run = PolicyRunContext::new(project_id);
-            let _ = PolicyEngine::new(ctx.service, pool, &self.plans)
+            if let Err(err) = PolicyEngine::new(ctx.service, pool, &self.plans)
                 .sync_policy(pid, &mut run)
-                .await;
+                .await
+            {
+                tracing::warn!(
+                    policy_id = %pid,
+                    project_id = %project_id,
+                    error = %err,
+                    "NetworkAlertPolicyHooks: failed to sync alert policy on create"
+                );
+            }
         }
         Ok(created_row)
     }
@@ -899,7 +907,13 @@ impl ModelHooks for NetworkAlertPolicyHooks {
         let engine = PolicyEngine::new(ctx.service, pool, &self.plans);
         let mut run = PolicyRunContext::new(Uuid::nil());
         for &pid in updated_ids {
-            let _ = engine.sync_policy(pid, &mut run).await;
+            if let Err(err) = engine.sync_policy(pid, &mut run).await {
+                tracing::warn!(
+                    policy_id = %pid,
+                    error = %err,
+                    "NetworkAlertPolicyHooks: failed to sync alert policy on update"
+                );
+            }
         }
         Ok(())
     }

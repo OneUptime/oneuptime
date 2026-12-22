@@ -478,7 +478,12 @@ impl RealtimeServer {
         sink: SocketSink,
     ) -> Arc<ConnectedSocket> {
         let socket_id = format!("{}{}", Uuid::new_v4().simple(), self.bus.node_tag());
-        let sock = Arc::new(ConnectedSocket::new(socket_id, creds, sink));
+        let sock = Arc::new(ConnectedSocket::new(
+            socket_id,
+            creds,
+            sink,
+            self.limits.max_outbound_queue_len,
+        ));
         self.sockets
             .lock()
             .insert(sock.socket_id.clone(), sock.clone());
@@ -492,13 +497,37 @@ impl RealtimeServer {
         let server = self.clone();
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(server.timings.ping_interval).await;
+                let closing = sock.closing.notified();
+                tokio::pin!(closing);
+                closing.as_mut().enable();
                 if sock.is_closed() {
+                    server.disconnect_socket(&sock.socket_id);
+                    return;
+                }
+                tokio::select! {
+                    () = tokio::time::sleep(server.timings.ping_interval) => {}
+                    () = &mut closing => {
+                        server.disconnect_socket(&sock.socket_id);
+                        return;
+                    }
+                }
+                if sock.is_closed() {
+                    server.disconnect_socket(&sock.socket_id);
                     return;
                 }
                 sock.send_engine(EnginePacket::Ping(None));
-                let pong = tokio::time::timeout(server.timings.ping_timeout, sock.pong.notified());
-                if pong.await.is_err() {
+                if sock.is_closed() {
+                    server.disconnect_socket(&sock.socket_id);
+                    return;
+                }
+                let closing_pong = sock.closing.notified();
+                tokio::pin!(closing_pong);
+                closing_pong.as_mut().enable();
+                let pong_ok = tokio::select! {
+                    res = tokio::time::timeout(server.timings.ping_timeout, sock.pong.notified()) => res.is_ok(),
+                    () = &mut closing_pong => false,
+                };
+                if !pong_ok {
                     server.disconnect_socket(&sock.socket_id);
                     return;
                 }
@@ -514,7 +543,7 @@ impl RealtimeServer {
             upgrades,
             ping_interval: millis(self.timings.ping_interval),
             ping_timeout: millis(self.timings.ping_timeout),
-            max_payload: DEFAULT_MAX_PAYLOAD_BYTES,
+            max_payload: self.limits.max_payload_bytes,
         })
     }
 
@@ -652,7 +681,14 @@ impl RealtimeServer {
 
                 match outcome {
                     JoinOutcome::Joined => {
-                        self.rooms.join(&sock.socket_id, &room);
+                        if !self.rooms.try_join(
+                            &sock.socket_id,
+                            &room,
+                            self.limits.max_rooms_per_socket,
+                        ) {
+                            answer_join(sock, ack_id, JoinOutcome::Failed);
+                            return;
+                        }
                     }
                     JoinOutcome::AuthenticationRequired => {
                         sock.emit_event(server_events::AUTHENTICATION_REQUIRED, payload);
@@ -695,7 +731,14 @@ impl RealtimeServer {
 
                 match outcome {
                     JoinOutcome::Joined => {
-                        self.rooms.join(&sock.socket_id, &room);
+                        if !self.rooms.try_join(
+                            &sock.socket_id,
+                            &room,
+                            self.limits.max_rooms_per_socket,
+                        ) {
+                            answer_join(sock, ack_id, JoinOutcome::Failed);
+                            return;
+                        }
                     }
                     JoinOutcome::AuthenticationRequired => {
                         sock.emit_event(server_events::AUTHENTICATION_REQUIRED, payload);
@@ -787,6 +830,14 @@ impl RealtimeServer {
             return join_refused(PostmortemDocumentRefusal::NotAuthorized);
         }
 
+        let room = postmortem_document_room_id(&tenant_id, &incident_id);
+        if !self
+            .rooms
+            .can_join(&sock.socket_id, &room, self.limits.max_rooms_per_socket)
+        {
+            return join_refused(PostmortemDocumentRefusal::Failed);
+        }
+
         match self
             .postmortem_store
             .open_document_for_page(&tenant_id, &incident_id, &state_vec)
@@ -797,8 +848,12 @@ impl RealtimeServer {
                 join_refused(PostmortemDocumentRefusal::AuthenticationRequired)
             }
             Ok(opening) => {
-                let room = postmortem_document_room_id(&tenant_id, &incident_id);
-                self.rooms.join(&sock.socket_id, &room);
+                if !self
+                    .rooms
+                    .try_join(&sock.socket_id, &room, self.limits.max_rooms_per_socket)
+                {
+                    return join_refused(PostmortemDocumentRefusal::Failed);
+                }
                 if let Some(known) = opening.known {
                     self.postmortem_known
                         .lock()
@@ -1029,7 +1084,10 @@ pub(super) async fn handle_get(
                 None => None,
             };
             let creds = HandshakeCredentials::from_headers(&headers);
+            let max_payload = server.limits.max_payload_bytes;
             upgrade
+                .max_frame_size(max_payload)
+                .max_message_size(max_payload)
                 .on_upgrade(move |socket| run_websocket_session(server, socket, creds, upgrading))
         }
         Some("polling") => match query.sid {
@@ -1081,7 +1139,7 @@ pub(super) async fn handle_post(
         server.count_refusal(RealtimeConnectionErrorKind::Other);
         return (StatusCode::BAD_REQUEST, "Session ID required").into_response();
     };
-    let Ok(bytes) = axum::body::to_bytes(body, DEFAULT_MAX_PAYLOAD_BYTES).await else {
+    let Ok(bytes) = axum::body::to_bytes(body, server.limits.max_payload_bytes).await else {
         return (StatusCode::PAYLOAD_TOO_LARGE, "Payload too large").into_response();
     };
     // Read as engine.io reads a body: as UTF-8, a byte that is not as U+FFFD.
@@ -1351,13 +1409,14 @@ pub(super) async fn run_websocket_session(
     upgrading: Option<Arc<ConnectedSocket>>,
 ) {
     let (ws_tx, mut ws_rx) = ws.split();
-    let (out_tx, out_rx) = mpsc::unbounded_channel::<EnginePacket>();
+    let (out_tx, out_rx) =
+        mpsc::channel::<EnginePacket>(server.limits.max_outbound_queue_len.max(1));
     let mut probing = upgrading.is_some();
     let sock = match upgrading {
         Some(sock) => sock,
         None => {
             let sock = server.open_socket(creds, SocketSink::WebSocket(out_tx.clone()));
-            let _ = out_tx.send(server.open_packet(&sock.socket_id, Vec::new()));
+            let _ = out_tx.try_send(server.open_packet(&sock.socket_id, Vec::new()));
             sock
         }
     };
@@ -1389,7 +1448,12 @@ pub(super) async fn run_websocket_session(
         if probing {
             match text.as_str() {
                 "2probe" => {
-                    let _ = out_tx.send(EnginePacket::Pong(Some("probe".to_string())));
+                    if out_tx
+                        .try_send(EnginePacket::Pong(Some("probe".to_string())))
+                        .is_err()
+                    {
+                        break;
+                    }
                     sock.send_engine(EnginePacket::Noop);
                 }
                 "5" => {
