@@ -6,6 +6,7 @@
 //!   `dismissal_markdown` feed entries, and `AutoRemediationApprovals` propagates DB errors
 //!   in `two_approvals_rule` rather than silently returning `false`.
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -17,7 +18,7 @@ use ou_ai::investigation::resolve_project_llm_provider_config;
 use ou_ai::pipelines::build_app_pipelines_router;
 use ou_ai::store::{AiPipelineStore, PgAiPipelinesStore};
 use ou_ai::unified_approval::{ApprovalContext, ApprovalSource, AutoRemediationApprovals};
-use ou_ai::{AiState, LLMProviderConfig, LlmType};
+use ou_ai::{build_llm_ssrf_policy, AiState, LLMProviderConfig, LlmType};
 use ou_base_api::{
     AuthResolver, InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims,
 };
@@ -761,5 +762,122 @@ async fn read_only_credential_denied_on_ask_ai_threads_verdict_and_llm_connectio
         0,
         "read-only credential must never trigger outbound LLM connection test requests"
     );
+    Ok(())
+}
+
+/// Regression test for `#16361` (`R2-T5-04`): `resolve_project_llm_provider_config` must enforce
+/// `projectId IS NULL && isGlobalLlm` (never `||`) for `is_global_provider` so project-owned LLM
+/// providers (whether `isGlobalLlm` is `false` or `true`) can NEVER bypass RFC1918 private-network
+/// SSRF blocks, and must honor positive `requestTimeoutInSeconds` values.
+#[tokio::test]
+async fn resolve_project_llm_provider_blocks_private_ips_for_project_rows_and_honors_timeout(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let project_flag_true = Uuid::new_v4();
+    let project_flag_false = Uuid::new_v4();
+    let unowned_global = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", version, name, slug) VALUES ($1, 1, 'SsrfProj', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("ssrf-proj-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    // 1. Project-owned row with isGlobalLlm = TRUE and requestTimeoutInSeconds = 45.
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" (
+               "_id", version, "projectId", name, slug, "llmType", "modelName",
+               "baseUrl", "apiKey", "isDefault", "isGlobalLlm",
+               "requestTimeoutInSeconds", "costPerMillionTokensInUSDCents"
+           ) VALUES ($1, 1, $2, 'Project Spoof Global', $3, 'OpenAI', 'gpt-4o',
+                     'http://10.0.0.12:8080/v1', 'sk-proj', FALSE, TRUE, 45, 0)"#,
+    )
+    .bind(project_flag_true)
+    .bind(project_id)
+    .bind(format!("proj-true-{}", project_flag_true.simple()))
+    .execute(&pool)
+    .await?;
+
+    // 2. Project-owned row with isGlobalLlm = FALSE and requestTimeoutInSeconds = 0.
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" (
+               "_id", version, "projectId", name, slug, "llmType", "modelName",
+               "baseUrl", "apiKey", "isDefault", "isGlobalLlm",
+               "requestTimeoutInSeconds", "costPerMillionTokensInUSDCents"
+           ) VALUES ($1, 1, $2, 'Project Normal', $3, 'OpenAI', 'gpt-4o-mini',
+                     'http://10.0.0.12:8080/v1', 'sk-proj-2', FALSE, FALSE, 0, 0)"#,
+    )
+    .bind(project_flag_false)
+    .bind(project_id)
+    .bind(format!("proj-false-{}", project_flag_false.simple()))
+    .execute(&pool)
+    .await?;
+
+    // 3. True unowned global provider (projectId IS NULL AND isGlobalLlm = TRUE), timeout = 90.
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" (
+               "_id", version, "projectId", name, slug, "llmType", "modelName",
+               "baseUrl", "apiKey", "isDefault", "isGlobalLlm",
+               "requestTimeoutInSeconds", "costPerMillionTokensInUSDCents"
+           ) VALUES ($1, 1, NULL, 'Operator Cluster vLLM', $2, 'OpenAI', 'llama-3',
+                     'http://vllm.local/v1', 'sk-global', TRUE, TRUE, 90, 0)"#,
+    )
+    .bind(unowned_global)
+    .bind(format!("global-vllm-{}", unowned_global.simple()))
+    .execute(&pool)
+    .await?;
+
+    let private_ip = [IpAddr::V4(Ipv4Addr::new(10, 0, 0, 12))];
+
+    // Project-owned row with isGlobalLlm=TRUE MUST resolve with is_global_provider == false.
+    let cfg_spoof =
+        resolve_project_llm_provider_config(&pool, project_id, Some(project_flag_true), None, None)
+            .await?;
+    assert!(
+        !cfg_spoof.is_global_provider,
+        "project-owned row with isGlobalLlm=true must NOT get is_global_provider=true"
+    );
+    assert_eq!(cfg_spoof.request_timeout_in_seconds, Some(45));
+    let spoof_policy = build_llm_ssrf_policy(cfg_spoof.is_global_provider, Vec::new());
+    assert!(!spoof_policy.allow_private_networks);
+    assert!(
+        spoof_policy
+            .validate_url_and_ips("http://10.0.0.12:8080/v1", &private_ip)
+            .is_err(),
+        "project-owned provider must be blocked from reaching private RFC1918 IPs"
+    );
+
+    // Project-owned row with isGlobalLlm=FALSE MUST resolve with is_global_provider == false
+    // and treat 0-second timeout as None.
+    let cfg_proj = resolve_project_llm_provider_config(
+        &pool,
+        project_id,
+        Some(project_flag_false),
+        None,
+        None,
+    )
+    .await?;
+    assert!(!cfg_proj.is_global_provider);
+    assert_eq!(cfg_proj.request_timeout_in_seconds, None);
+    let proj_policy = build_llm_ssrf_policy(cfg_proj.is_global_provider, Vec::new());
+    assert!(proj_policy
+        .validate_url_and_ips("http://10.0.0.12:8080/v1", &private_ip)
+        .is_err());
+
+    // Unowned global provider (projectId IS NULL && isGlobalLlm = TRUE) permits RFC1918 cluster IPs
+    // and honors requestTimeoutInSeconds = 90.
+    let cfg_global =
+        resolve_project_llm_provider_config(&pool, project_id, Some(unowned_global), None, None)
+            .await?;
+    assert!(cfg_global.is_global_provider);
+    assert_eq!(cfg_global.request_timeout_in_seconds, Some(90));
+    let global_policy = build_llm_ssrf_policy(cfg_global.is_global_provider, Vec::new());
+    assert!(global_policy.allow_private_networks);
+    assert!(global_policy
+        .validate_url_and_ips("http://vllm.local/v1", &private_ip)
+        .is_ok());
     Ok(())
 }
