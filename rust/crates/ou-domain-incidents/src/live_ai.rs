@@ -1541,3 +1541,7 @@ impl AiDraftProvider for LiveAiDraftProvider {
         Ok(run_id.to_string())
     }
 }
+
+#[cfg(test)]
+#[path = "live_ai_tests.rs"]
+mod tests;

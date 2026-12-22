@@ -458,6 +458,10 @@ pub(crate) async fn answer_for_record(
 }
 
 #[cfg(test)]
+#[path = "service_tests.rs"]
+mod service_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

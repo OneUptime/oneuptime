@@ -35,6 +35,11 @@ use crate::call_transcripts::{
 };
 use crate::escalation::{OnCallDutyPolicyStatus, TriggeredRecordKind};
 use crate::fire_drill::{build_who_is_told_from_monitor, MonitorWhoIsToldContext, WhoIsToldResult};
+use crate::grouping::EPISODE_MEMBERS_ADDED_TOGETHER;
+use crate::hooks::{
+    actor_root_props, enqueue_episode_members_added_post, raise_episode_severity_via_service,
+    sync_episode_after_member_change, sync_episode_count_and_templates,
+};
 use crate::owner_rule_preview::{
     assert_caller_may_preview, build_owner_rule_preview, parse_draft, OwnerRulePreviewEvent,
 };
@@ -62,10 +67,14 @@ use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
 use ou_base_api::wire_response::encode_row_for_wire;
 use ou_db_pg::rbac::RbacEngine;
+use ou_db_pg::record_privacy::{
+    private_parent_write_reason, ALERT as PRIV_ALERT, ALERT_EPISODE as PRIV_ALERT_EPISODE,
+    INCIDENT as PRIV_INCIDENT, INCIDENT_EPISODE as PRIV_INCIDENT_EPISODE,
+};
 use ou_db_pg::table_permission::{missing_permission_refusal, ModelPermissions, TitledPermission};
 use ou_db_pg::{
-    find_table, DatabaseRequestType, DbError, FindBy, InteractionProps, PgService, PgServiceConfig,
-    SqlxPgExecutor,
+    find_table, CreateBy, DatabaseRequestType, DbError, FindBy, InteractionProps, PgRow, PgService,
+    PgServiceConfig, SqlxPgExecutor,
 };
 use ou_schema_ir::{table_permissions as ir_table_permissions, TablePermissionsDescriptor};
 use serde_json::{json, Map, Value};
@@ -814,3 +823,6 @@ pub(crate) const INCIDENT_EPISODE_READ: TableAccess = TableAccess::from_ir(
     ir_table_permissions::INCIDENT_EPISODE,
     DatabaseRequestType::Read,
 );
+
+#[cfg(test)]
+mod routes_coverage_tests;

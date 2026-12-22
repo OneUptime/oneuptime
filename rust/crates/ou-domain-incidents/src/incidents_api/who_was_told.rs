@@ -761,3 +761,7 @@ pub(super) async fn who_was_told_response(
         "isTruncated": false,
     })))
 }
+
+#[cfg(test)]
+#[path = "who_was_told_tests.rs"]
+mod tests;

@@ -981,3 +981,6 @@ pub(super) fn start_of_minute(at: DateTime<Utc>) -> DateTime<Utc> {
     at - Duration::seconds(i64::from(at.second()))
         - Duration::nanoseconds(i64::from(at.nanosecond()))
 }
+
+#[cfg(test)]
+mod routes_coverage_tests;

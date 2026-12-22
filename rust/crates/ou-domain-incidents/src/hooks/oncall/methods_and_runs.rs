@@ -294,13 +294,14 @@ impl ModelHooks for NotificationMethodHooks {
 
                 match channel {
                     VerifiableChannel::Telegram => {
-                        if !is_set(&create_by.data, "verificationCode") {
-                            let token =
-                                mint_telegram_verification_token(Utc::now().timestamp_millis());
-                            create_by
-                                .data
-                                .insert("verificationCode".to_string(), Value::String(token));
-                        }
+                        // Never accept a caller-selected bearer token (nor `ou-model-hooks`'s
+                        // generic 6-digit verification code default): every `UserTelegram`
+                        // create gets a fresh server-minted 256-bit linking capability,
+                        // matching Node's `UserTelegramService.onBeforeCreate`.
+                        let token = mint_telegram_verification_token(Utc::now().timestamp_millis());
+                        create_by
+                            .data
+                            .insert("verificationCode".to_string(), Value::String(token));
                     }
                     VerifiableChannel::Email
                     | VerifiableChannel::Sms

@@ -33,6 +33,8 @@ pub mod pg;
 pub mod policy_runs;
 pub mod postmortem;
 pub mod postmortem_drafts;
+#[cfg(test)]
+mod pure_helpers_coverage_tests;
 pub mod readiness;
 pub mod record_access;
 pub mod record_locks;
@@ -42,6 +44,11 @@ pub mod rules;
 pub mod schedule_layers_save;
 pub mod schedule_math;
 pub mod setup_health;
+#[cfg(test)]
+mod wave11_unit_sweep_tests;
+#[cfg(test)]
+mod wave13_unit_api_and_store_tests;
+
 pub mod sla;
 pub mod sla_breach_notice;
 pub mod sla_note_reminder;

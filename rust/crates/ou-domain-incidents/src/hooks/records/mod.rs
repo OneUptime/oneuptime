@@ -21,7 +21,10 @@ pub(super) use helpers::{add_owners, status_page_ids, written_by_api_key};
 use timelines::*;
 
 use super::episode_roles;
-use super::feeds::{self, FeedRecordKind};
+use super::feeds::{
+    self, actor_root_props, most_severe_severity_of_records, sync_episode_count_and_templates,
+    FeedRecordKind,
+};
 use super::incident_templates::{
     readable_status_pages, status_pages_of_readable_templates, unreadable_status_pages_message,
 };
@@ -36,9 +39,10 @@ use super::{
 };
 use crate::escalation::TriggeredRecordKind;
 use crate::grouping::{
-    group_record_in_postgres_with_options, GroupingOutcome, GROUPING_RULE_ADDITIONS_KEY,
-    GROUPING_RULE_REOPEN_KEY,
+    group_record_in_postgres_with_options, GroupingOutcome, EPISODE_MEMBERS_ADDED_TOGETHER,
+    GROUPING_RULE_ADDITIONS_KEY, GROUPING_RULE_REOPEN_KEY,
 };
+use crate::incidents_api::MAX_EPISODE_MEMBERS_PER_ADD;
 use crate::monitor_pause::apply_monitors_on_incident_create;
 use crate::paging_feed::runs::tell_runs_created;
 use crate::paging_feed::PagingFeedDeps;
@@ -63,13 +67,15 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_ai::ai_rules::RuleEntity;
 use ou_cache::CacheBackend;
+use ou_db_pg::record_privacy::{PrivateRecordKind, ALERT as PRIV_ALERT, INCIDENT as PRIV_INCIDENT};
 use ou_db_pg::relation_id::{
     is_present, read as read_id, read_consistent, read_into_id_column, stamp,
 };
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
-    ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PostgresErrorTranslator,
+    find_table, resolve_reference_ids, CarryForward, CreateBy, DatabaseRequestType, DbError,
+    DeleteBy, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete,
+    OnUpdate, OwnerTableRegistry, PendingRecord, PgHookRegistry, PgRow, PostgresErrorTranslator,
     UpdateBy,
 };
 use ou_delivery_ledger::timing as on_call_timing;

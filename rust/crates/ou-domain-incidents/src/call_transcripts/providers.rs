@@ -1167,3 +1167,7 @@ fn encode(segment: &str) -> String {
     }
     encoded
 }
+
+#[cfg(test)]
+#[path = "providers_tests.rs"]
+mod tests;

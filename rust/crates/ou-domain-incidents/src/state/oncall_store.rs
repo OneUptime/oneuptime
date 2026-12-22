@@ -1601,3 +1601,7 @@ impl OnCallStore for InMemoryOnCallStore {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+#[path = "oncall_store_tests.rs"]
+mod tests;

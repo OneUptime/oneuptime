@@ -38,6 +38,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 pub mod direct_page;
+#[cfg(test)]
+mod direct_page_and_exec_tests;
 
 pub use direct_page::{
     DirectPageAbout, DirectPageNotPaged, DirectPageNotPagedReason, DirectPageOutcome,
