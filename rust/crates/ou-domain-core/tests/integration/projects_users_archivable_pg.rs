@@ -446,9 +446,8 @@ async fn seed_and_build_with(
         PROJECT_A,
         UserTenantAccessPermission {
             permissions: vec![
-                UserPermission::allow("ReadTeam"),
-                UserPermission::allow("ReadTeamMember"),
-                UserPermission::allow("DeleteTeamMember")
+                UserPermission::allow("ReadProjectTeam"),
+                UserPermission::allow("RemoveProjectTeamMembers")
                     .with_scope(PermissionScope::Owned)
                     .with_team(TEAM_ALPHA, Some("Alpha Team")),
             ],
@@ -2594,6 +2593,500 @@ async fn names_impact_routes_enforce_model_and_label_rbac_and_fix_used_by_sql() 
         .to_string()
         .contains(&mon_mixed_pub.to_string()));
     assert!(!viewer_shared.to_string().contains(&mon_sec_1.to_string()));
+
+    Ok(())
+}
+
+/// Regression test for `#16544` (`R3-T2-02`):
+/// Restricted Project API Keys (holding only `ReadProjectMonitor` + unconditional `ProjectApiKey`),
+/// project members with a `Block` on `ReadProjectTeam` / `ReadEmailLog` / `RemoveProjectTeamMembers`,
+/// and `Owned`-scoped callers cannot enumerate project members, server accounts, failed invitation
+/// email logs, project numbering/retention, or unreadable team names across `TeamMemberAPI`.
+#[tokio::test]
+async fn r3_t2_02_team_member_api_blocks_api_key_blocked_member_and_unreadable_teams() -> TestResult
+{
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let other_project_id = Uuid::new_v4();
+    let owner_id = Uuid::new_v4();
+    let blocked_member_id = Uuid::new_v4();
+    let owned_remover_blocked_read_id = Uuid::new_v4();
+    let owned_remover_blocked_delete_id = Uuid::new_v4();
+    let target_pending_id = Uuid::new_v4();
+    let server_outsider_id = Uuid::new_v4();
+    let team_alpha = Uuid::new_v4();
+    let team_secret = Uuid::new_v4();
+    let team_foreign = Uuid::new_v4();
+
+    for (pid, name, slug) in [
+        (project_id, "Secure Org", "secure-org"),
+        (other_project_id, "Foreign Org", "foreign-org"),
+    ] {
+        sqlx::query(r#"INSERT INTO "Project" ("_id", name, slug, version) VALUES ($1, $2, $3, 1)"#)
+            .bind(pid)
+            .bind(name)
+            .bind(slug)
+            .execute(&pool)
+            .await?;
+    }
+
+    // Enable self-hosted server-wide account suggestions so we verify restricted keys / blocked
+    // members / API keys cannot enumerate server-wide accounts either.
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "suggestServerAccountsWhenInviting", version)
+           VALUES ('00000000-0000-0000-0000-000000000000', true, 1)
+           ON CONFLICT ("_id") DO UPDATE SET "suggestServerAccountsWhenInviting" = true"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    for (uid, email, name, slug) in [
+        (owner_id, "alice@secure.test", "Alice Owner", "alice-owner"),
+        (
+            blocked_member_id,
+            "blocked@secure.test",
+            "Blocked Member",
+            "blocked-member",
+        ),
+        (
+            owned_remover_blocked_read_id,
+            "owned-noread@secure.test",
+            "Owned NoRead",
+            "owned-noread",
+        ),
+        (
+            owned_remover_blocked_delete_id,
+            "owned-blockdel@secure.test",
+            "Owned BlockDel",
+            "owned-blockdel",
+        ),
+        (
+            target_pending_id,
+            "bob@secure.test",
+            "Bob Secret",
+            "bob-secret",
+        ),
+        (
+            server_outsider_id,
+            "outsider@secure.test",
+            "Server Outsider",
+            "server-outsider",
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", email, name, slug, version) VALUES ($1, $2, $3, $4, 1)"#,
+        )
+        .bind(uid)
+        .bind(email)
+        .bind(name)
+        .bind(slug)
+        .execute(&pool)
+        .await?;
+    }
+
+    for (tid, pid, name, slug) in [
+        (team_alpha, project_id, "Alpha Team", "alpha-team-r3"),
+        (
+            team_secret,
+            project_id,
+            "Executive Security Team",
+            "exec-sec-r3",
+        ),
+        (
+            team_foreign,
+            other_project_id,
+            "Foreign Team",
+            "foreign-team-r3",
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "projectId", name, slug, version) VALUES ($1, $2, $3, $4, 1)"#,
+        )
+        .bind(tid)
+        .bind(pid)
+        .bind(name)
+        .bind(slug)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Seed memberships: owner + target in both Alpha and Executive Security teams.
+    for (tid, uid, accepted) in [
+        (team_alpha, owner_id, true),
+        (team_alpha, blocked_member_id, true),
+        (team_alpha, owned_remover_blocked_read_id, true),
+        (team_alpha, owned_remover_blocked_delete_id, true),
+        (team_alpha, target_pending_id, false),
+        (team_secret, target_pending_id, true),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "inviteeName", "inviteeEmail", version)
+               VALUES ($1, $2, $3, $4, $5, 'Bob Invitee', 'bob@secure.test', 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(tid)
+        .bind(uid)
+        .bind(accepted)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Grant TeamOwnerUser on team_alpha for both owned-remover users.
+    for uid in [
+        owned_remover_blocked_read_id,
+        owned_remover_blocked_delete_id,
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "TeamOwnerUser" ("_id", "projectId", "ownedTeamId", "userId", version)
+               VALUES ($1, $2, $3, $4, 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(team_alpha)
+        .bind(uid)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Seed a failed invitation EmailLog for target_pending_id.
+    sqlx::query(
+        r#"INSERT INTO "EmailLog" ("_id", "projectId", "userId", "toEmail", subject, status, "statusMessage", "templateType", version)
+           VALUES ($1, $2, $3, 'bob@secure.test', 'Invite', 'Error', '550 SMTP auth leak', 'InviteMember', 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(target_pending_id)
+    .execute(&pool)
+    .await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new("r3-t2-02-secret"));
+    resolver.add_project(ProjectAuthState {
+        project_id: project_id.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    // 1. Restricted Project API Key holding ONLY ReadProjectMonitor + unconditional ProjectApiKey.
+    let restricted_key = Uuid::new_v4();
+    let restricted_key_str = restricted_key.to_string();
+    resolver.add_project_api_key(
+        restricted_key,
+        project_id.to_string(),
+        Uuid::new_v4().to_string(),
+        "Restricted Monitor Key",
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![
+                UserPermission::allow("ReadProjectMonitor"),
+                UserPermission::allow("ProjectApiKey"),
+            ],
+        },
+        false,
+    );
+    // 2. Owner-level Project API Key (to verify server-wide accounts are still never returned to API keys).
+    let owner_key = Uuid::new_v4();
+    let owner_key_str = owner_key.to_string();
+    resolver.add_project_api_key(
+        owner_key,
+        project_id.to_string(),
+        Uuid::new_v4().to_string(),
+        "Owner API Key",
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![
+                UserPermission::allow("ProjectOwner"),
+                UserPermission::allow("ProjectApiKey"),
+            ],
+        },
+        false,
+    );
+    // 3. Project member explicitly blocked on ReadProjectTeam, ReadEmailLog, and InviteProjectTeamMembers.
+    for uid in [
+        owner_id,
+        blocked_member_id,
+        owned_remover_blocked_read_id,
+        owned_remover_blocked_delete_id,
+    ] {
+        resolver.set_user_global_permissions(
+            uid.to_string(),
+            UserGlobalAccessPermission {
+                project_ids: vec![project_id.to_string()],
+                global_permissions: vec!["User".to_string()],
+            },
+        );
+    }
+    resolver.set_user_tenant_permissions(
+        owner_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![
+                UserPermission::allow("ProjectOwner"),
+                UserPermission::allow("ProjectUser"),
+            ],
+        },
+        Vec::new(),
+    );
+    resolver.set_user_tenant_permissions(
+        blocked_member_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![
+                UserPermission::allow("ProjectMember"),
+                UserPermission::allow("ProjectUser"),
+                UserPermission::block("ReadProjectTeam"),
+                UserPermission::block("ReadEmailLog"),
+                UserPermission::block("InviteProjectTeamMembers"),
+            ],
+        },
+        Vec::new(),
+    );
+    resolver.set_user_tenant_permissions(
+        owned_remover_blocked_read_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![
+                UserPermission::allow("ProjectUser"),
+                UserPermission::block("ReadProjectTeam"),
+                UserPermission::allow("RemoveProjectTeamMembers")
+                    .with_scope(PermissionScope::Owned)
+                    .with_team(team_alpha.to_string(), Some("Alpha Team")),
+            ],
+        },
+        Vec::new(),
+    );
+    resolver.set_user_tenant_permissions(
+        owned_remover_blocked_delete_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![
+                UserPermission::allow("ReadProjectTeam"),
+                UserPermission::allow("RemoveProjectTeamMembers"),
+                UserPermission::block("RemoveProjectTeamMembers"),
+            ],
+        },
+        Vec::new(),
+    );
+
+    let sign_user = |uid: Uuid| {
+        resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: uid.to_string(),
+            is_master_admin: false,
+            session_id: None,
+            exp: None,
+        })
+    };
+    let owner_jwt = sign_user(owner_id)?;
+    let blocked_jwt = sign_user(blocked_member_id)?;
+    let owned_noread_jwt = sign_user(owned_remover_blocked_read_id)?;
+    let owned_blockdel_jwt = sign_user(owned_remover_blocked_delete_id)?;
+
+    let app = build_router(Arc::new(CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            encryption_secret: ENCRYPTION_SECRET.to_string(),
+            billing_enabled: false,
+            ..CoreDomainConfig::default()
+        },
+        resolver,
+        Arc::new(PgCoreStore::new(pool.clone())),
+    )));
+
+    let pid_str = project_id.to_string();
+    let send_with_key = |method: Method, uri: &str, key: &str, body: Option<Value>| {
+        let app = app.clone();
+        let pid_str = pid_str.clone();
+        let uri = uri.to_string();
+        let key = key.to_string();
+        async move {
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(&uri)
+                .header("apikey", key)
+                .header(HEADER_PROJECT_ID, pid_str);
+            let req_body = if let Some(payload) = body {
+                builder = builder.header("content-type", "application/json");
+                Body::from(serde_json::to_vec(&payload)?)
+            } else {
+                Body::empty()
+            };
+            let resp = app.oneshot(builder.body(req_body)?).await?;
+            let status = resp.status();
+            let bytes = resp.into_body().collect().await?.to_bytes();
+            let val = if bytes.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_slice(&bytes)?
+            };
+            Ok::<(StatusCode, Value), Box<dyn std::error::Error>>((status, val))
+        }
+    };
+
+    // A. Restricted Project API Key (ReadProjectMonitor + ProjectApiKey ONLY):
+    let (st, _) = send_with_key(
+        Method::POST,
+        "/api/team-member/invite-suggestions",
+        &restricted_key_str,
+        Some(json!({ "text": "secure.test" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (st, _) = send_with_key(
+        Method::POST,
+        "/api/team-member/search-members",
+        &restricted_key_str,
+        Some(json!({ "text": "secure.test" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (st, key_emails) = send_with_key(
+        Method::POST,
+        "/api/team-member/invitation-emails-not-sent",
+        &restricted_key_str,
+        Some(json!({ "userIds": [target_pending_id] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{key_emails}");
+    assert_eq!(key_emails["people"], json!([]));
+
+    let (st, key_reach) = send_with_key(
+        Method::POST,
+        "/api/team-member/project-removal-reach",
+        &restricted_key_str,
+        Some(json!({ "userIds": [target_pending_id] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{key_reach}");
+    assert_eq!(key_reach["people"][0]["teamNames"], json!([]));
+    assert_eq!(key_reach["people"][0]["hiddenTeamCount"], json!(2));
+    assert_eq!(key_reach["people"][0]["hasTeamInReach"], json!(false));
+    assert!(!key_reach.to_string().contains("Executive Security Team"));
+
+    // Restricted API key is also refused on project numbering and resolved-record-retention.
+    for uri in [
+        format!("/api/project/{project_id}/numbering"),
+        format!("/api/project/{project_id}/resolved-record-retention"),
+    ] {
+        let (st, _) = send_with_key(Method::GET, &uri, &restricted_key_str, None).await?;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+    }
+
+    // B. Owner-level API key still cannot enumerate server-wide accounts on invite-suggestions,
+    //    and foreign teamId is rejected with 400.
+    let (st, owner_key_sug) = send_with_key(
+        Method::POST,
+        "/api/team-member/invite-suggestions",
+        &owner_key_str,
+        Some(json!({ "text": "secure.test" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{owner_key_sug}");
+    assert!(
+        !owner_key_sug.to_string().contains("outsider@secure.test"),
+        "API key must never enumerate server-wide accounts: {owner_key_sug}"
+    );
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/team-member/invite-suggestions",
+        Some(&owner_jwt),
+        Some(&pid_str),
+        Some(json!({ "text": "secure.test", "teamId": team_foreign })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // C. Member with explicit Block on ReadProjectTeam & ReadEmailLog (despite ProjectMember + ProjectUser):
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/team-member/invite-suggestions",
+        Some(&blocked_jwt),
+        Some(&pid_str),
+        Some(json!({ "text": "secure.test" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/team-member/search-members",
+        Some(&blocked_jwt),
+        Some(&pid_str),
+        Some(json!({ "text": "secure.test" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (st, blocked_emails) = send_json(
+        &app,
+        Method::POST,
+        "/api/team-member/invitation-emails-not-sent",
+        Some(&blocked_jwt),
+        Some(&pid_str),
+        Some(json!({ "userIds": [target_pending_id] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{blocked_emails}");
+    assert_eq!(blocked_emails["people"], json!([]));
+
+    let (st, blocked_reach) = send_json(
+        &app,
+        Method::POST,
+        "/api/team-member/project-removal-reach",
+        Some(&blocked_jwt),
+        Some(&pid_str),
+        Some(json!({ "userIds": [target_pending_id] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{blocked_reach}");
+    assert_eq!(blocked_reach["people"][0]["teamNames"], json!([]));
+    assert_eq!(blocked_reach["people"][0]["hiddenTeamCount"], json!(2));
+    assert!(!blocked_reach
+        .to_string()
+        .contains("Executive Security Team"));
+
+    // D. Owned-scoped remover with Block on ReadProjectTeam cannot leak team names or delete reach.
+    let (st, owned_noread_reach) = send_json(
+        &app,
+        Method::POST,
+        "/api/team-member/project-removal-reach",
+        Some(&owned_noread_jwt),
+        Some(&pid_str),
+        Some(json!({ "userIds": [target_pending_id] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{owned_noread_reach}");
+    assert_eq!(owned_noread_reach["people"][0]["teamNames"], json!([]));
+    assert_eq!(owned_noread_reach["people"][0]["hiddenTeamCount"], json!(2));
+    assert_eq!(
+        owned_noread_reach["people"][0]["hasTeamInReach"],
+        json!(false)
+    );
+
+    // E. Block on RemoveProjectTeamMembers overrides allow row in project-removal-reach.
+    let (st, blockdel_reach) = send_json(
+        &app,
+        Method::POST,
+        "/api/team-member/project-removal-reach",
+        Some(&owned_blockdel_jwt),
+        Some(&pid_str),
+        Some(json!({ "userIds": [target_pending_id] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{blockdel_reach}");
+    assert_eq!(blockdel_reach["people"][0]["hasTeamInReach"], json!(false));
+    assert_eq!(
+        blockdel_reach["people"][0]["teamNames"],
+        json!(["Alpha Team", "Executive Security Team"])
+    );
 
     Ok(())
 }
