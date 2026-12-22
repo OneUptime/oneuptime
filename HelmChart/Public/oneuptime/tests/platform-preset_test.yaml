@@ -15,6 +15,7 @@ release:
 templates:
   - templates/app.yaml
   - templates/critical-worker.yaml
+  - templates/home.yaml
   - templates/nginx.yaml
   - templates/probe.yaml
   - templates/postgresql-statefulset.yaml
@@ -77,6 +78,31 @@ tests:
     set:
       platform.preset: restricted
       criticalWorker.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+
+  - it: runs home as the Rust distroless nonroot user (65532), matching rust/Dockerfile.oneuptime-home
+    template: templates/home.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      platform.preset: restricted
+      home.enabled: true
     asserts:
       - equal:
           path: spec.template.spec.securityContext
