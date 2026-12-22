@@ -974,64 +974,74 @@ mod tests {
         );
 
         // read_custom_field_record_for_caller: invalid route/ids -> None, unauthorized -> None, root -> Some with held_file_ids
-        assert!(read_custom_field_record_for_caller(
-            &pool,
-            "",
-            None,
-            false,
-            &pid.to_string(),
-            "unknown-kind",
-            &inc_id.to_string(),
-            &root,
-        )
-        .await?
-        .is_none());
-        assert!(read_custom_field_record_for_caller(
-            &pool,
-            "",
-            None,
-            false,
-            "bad",
-            "incident",
-            &inc_id.to_string(),
-            &root,
-        )
-        .await?
-        .is_none());
-        assert!(read_custom_field_record_for_caller(
-            &pool,
-            "",
-            None,
-            false,
-            &pid.to_string(),
-            "incident",
-            "bad",
-            &root,
-        )
-        .await?
-        .is_none());
-        assert!(read_custom_field_record_for_caller(
-            &pool,
-            "",
-            None,
-            false,
-            &pid.to_string(),
-            "incident",
-            &inc_id.to_string(),
-            &user_props,
-        )
-        .await?
-        .is_none());
-        let cf_rec = read_custom_field_record_for_caller(
-            &pool,
-            "",
-            None,
-            false,
-            &pid.to_string(),
-            "incident",
-            &inc_id.to_string(),
-            &root,
-        )
+        let pid_str = pid.to_string();
+        let inc_id_str = inc_id.to_string();
+        assert!(
+            read_custom_field_record_for_caller(&CustomFieldRecordRequest {
+                pool: &pool,
+                encryption_secret: "",
+                previous_encryption_secret: None,
+                billing_enabled: false,
+                project_id: &pid_str,
+                record_kind: "unknown-kind",
+                record_id: &inc_id_str,
+                props: &root,
+            })
+            .await?
+            .is_none()
+        );
+        assert!(
+            read_custom_field_record_for_caller(&CustomFieldRecordRequest {
+                pool: &pool,
+                encryption_secret: "",
+                previous_encryption_secret: None,
+                billing_enabled: false,
+                project_id: "bad",
+                record_kind: "incident",
+                record_id: &inc_id_str,
+                props: &root,
+            })
+            .await?
+            .is_none()
+        );
+        assert!(
+            read_custom_field_record_for_caller(&CustomFieldRecordRequest {
+                pool: &pool,
+                encryption_secret: "",
+                previous_encryption_secret: None,
+                billing_enabled: false,
+                project_id: &pid_str,
+                record_kind: "incident",
+                record_id: "bad",
+                props: &root,
+            })
+            .await?
+            .is_none()
+        );
+        assert!(
+            read_custom_field_record_for_caller(&CustomFieldRecordRequest {
+                pool: &pool,
+                encryption_secret: "",
+                previous_encryption_secret: None,
+                billing_enabled: false,
+                project_id: &pid_str,
+                record_kind: "incident",
+                record_id: &inc_id_str,
+                props: &user_props,
+            })
+            .await?
+            .is_none()
+        );
+        let cf_rec = read_custom_field_record_for_caller(&CustomFieldRecordRequest {
+            pool: &pool,
+            encryption_secret: "",
+            previous_encryption_secret: None,
+            billing_enabled: false,
+            project_id: &pid_str,
+            record_kind: "incident",
+            record_id: &inc_id_str,
+            props: &root,
+        })
         .await?
         .ok_or("expected custom field record")?;
         assert_eq!(cf_rec.held_file_ids, vec![file_id.to_string()]);
