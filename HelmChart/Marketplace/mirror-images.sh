@@ -14,14 +14,17 @@
 #   aws-eks-addon the same, into the repositories of the Kubernetes agent's
 #                 add-on product: an EKS add-on must run on both;
 #   azure         linux/amd64 only (the only platform Microsoft takes), into
-#                 the publisher's Azure Container Registry;
+#                 the publisher's Azure Container Registry. An image the plan
+#                 gives a build context (build.py's BUILT_IMAGES: third-party
+#                 Alpine datastores rebuilt with `apk upgrade --no-cache`) is
+#                 built FROM its source with Docker Buildx, from
+#                 <out>/<context>/Dockerfile, instead of copied;
 #   google-cloud  linux/amd64 (GKE apps run on x86 nodes), into Artifact
 #                 Registry, each image annotated with the listing's Service
 #                 Control service and tagged with its track (major.minor) too.
-#                 An image the plan gives a build context (PostgreSQL: see
-#                 build.py's GOOGLE_CLOUD_BUILT_IMAGES) is built FROM its
-#                 source with Docker Buildx, from <out>/<context>/Dockerfile,
-#                 instead of copied.
+#                 An image the plan gives a build context (build.py's
+#                 BUILT_IMAGES) is built FROM its source with Docker Buildx,
+#                 from <out>/<context>/Dockerfile, instead of copied.
 #
 # Needs crane (github.com/google/go-containerregistry), and for an image it
 # builds Docker Buildx, logged in to the target registry first:
@@ -99,6 +102,19 @@ while IFS=$'\x1f' read -r marketplace source target extra_tags build; do
             run crane index filter "$source" --platform linux/amd64 --platform linux/arm64 --tag "$target"
             ;;
         azure)
+            if [ "$build" != "-" ]; then
+                if [ "$DRY_RUN" != "true" ] && ! docker buildx version >/dev/null 2>&1; then
+                    echo "Docker Buildx is not available: it builds $target." >&2
+                    exit 1
+                fi
+
+                # stdin is the plan this loop reads: the build gets none of it.
+                run docker buildx build --platform linux/amd64 --provenance=false \
+                    --build-arg "SOURCE=${source}" \
+                    --tag "$target" --push "${OUT}/${build}" </dev/null
+                continue
+            fi
+
             run crane copy --platform linux/amd64 "$source" "$target"
             ;;
         google-cloud)

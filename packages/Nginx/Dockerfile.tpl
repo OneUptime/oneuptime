@@ -37,11 +37,12 @@ RUN cargo build --release --bin oneuptime-ingress
 FROM public.ecr.aws/docker/library/node:26-alpine3.24 AS node26
 
 # The newest stable nginx, with its Alpine release in the tag so it cannot
-# drift away from the node donor above. 1.30.7 is the first stable release
-# that fixes the HTTP/2 vulnerabilities CVE-2026-123007 and CVE-2026-123633
-# (#9709): the primary server turns HTTP/2 on, so with PROVISION_SSL its HTTPS
-# listener speaks it to anyone.
-FROM nginx:1.30.7-alpine3.24 AS base
+# drift away from the node donor above. 1.30.9 fixes the November and
+# December 2026 advisories (CVE-2026-132779 in 1.30.8; CVE-2026-137663,
+# CVE-2026-141128, CVE-2026-141132, CVE-2026-141133, CVE-2026-141135 and
+# CVE-2026-141138 in 1.30.9), on top of the HTTP/2 and TLS 1.3 fixes from
+# 1.30.7 (#9709).
+FROM nginx:1.30.9-alpine3.24 AS base
 
 LABEL org.opencontainers.image.title="OneUptime Nginx"
 LABEL org.opencontainers.image.description="OneUptime Nginx ingress — TLS termination, routing, and Let's Encrypt automation."

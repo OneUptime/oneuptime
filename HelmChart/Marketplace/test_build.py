@@ -587,6 +587,8 @@ class BuildTest(unittest.TestCase):
         for name in ("createUIDefinition.json", "mainTemplate.json"):
             json.loads((self.out / name).read_text())
 
+        self.assertTrue((self.out / "alpine-upgrade" / "Dockerfile").exists())
+
         values: str = (self.out / "oneuptime" / "values.yaml").read_text()
         self.assertIn('      clientId: "DONOTMODIFY"', values)
         self.assertIn('        image: "oneuptime/app"', values)
@@ -603,6 +605,7 @@ class BuildTest(unittest.TestCase):
             "apptest/deployer/schema.yaml",
             "apptest/deployer/oneuptime/templates/tester.yaml",
             "postgres/Dockerfile",
+            "alpine-upgrade/Dockerfile",
         ):
             self.assertTrue((self.out / path).exists(), path)
 
@@ -751,26 +754,49 @@ class GoogleCloudDeployerTest(unittest.TestCase):
         self.assertIn("headers: { host }", tester)
         self.assertNotIn("fetch(", tester)
 
-    def test_builds_postgres_without_gosu_for_google_alone(self) -> None:
+    def test_builds_upgraded_alpine_datastores_and_postgres_without_gosu(self) -> None:
         editions: Dict[str, Any] = build.load_json(build.HERE / "editions.json")
-        built: Dict[str, List[str]] = {
-            marketplace: [
-                entry["key"]
+        built: Dict[str, Dict[str, str]] = {
+            marketplace: {
+                entry["key"]: entry["build"]
                 for entry in build.plan_images(marketplace, "1.2.3", editions[marketplace])
                 if "build" in entry
-            ]
+            }
             for marketplace in build.MARKETPLACES
         }
-        self.assertEqual(built, {"aws": [], "azure": [], "google-cloud": ["postgres"]})
+        self.assertEqual(
+            built,
+            {
+                "aws": {},
+                "azure": {
+                    "postgres": "alpine-upgrade",
+                    "clickhouse": "alpine-upgrade",
+                    "valkey": "alpine-upgrade",
+                },
+                "google-cloud": {
+                    "postgres": "postgres",
+                    "clickhouse": "alpine-upgrade",
+                    "valkey": "alpine-upgrade",
+                },
+            },
+        )
 
-        dockerfile: str = (self.out / "postgres/Dockerfile").read_text()
-        self.assertIn("FROM ${SOURCE}", dockerfile)
-        self.assertIn("apk add --no-cache su-exec", dockerfile)
-        self.assertIn("rm -f /usr/local/bin/gosu", dockerfile)
+        postgres_dockerfile: str = (self.out / "postgres/Dockerfile").read_text()
+        self.assertIn("FROM ${SOURCE}", postgres_dockerfile)
+        self.assertIn("apk upgrade --no-cache", postgres_dockerfile)
+        self.assertIn("apk add --no-cache su-exec", postgres_dockerfile)
+        self.assertIn("rm -f /usr/local/bin/gosu", postgres_dockerfile)
 
-        # su-exec comes from Alpine's packages: the image stays an Alpine one.
-        source: str = build.load_json(build.HERE / "images.json")["images"]["postgres"]["source"]
-        self.assertTrue(source.endswith("-alpine"), source)
+        alpine_dockerfile: str = (self.out / "alpine-upgrade/Dockerfile").read_text()
+        self.assertIn("FROM ${SOURCE}", alpine_dockerfile)
+        self.assertIn("apk upgrade --no-cache", alpine_dockerfile)
+        self.assertNotRegex(alpine_dockerfile, r"(?m)^USER\b")
+
+        # apk upgrade and su-exec require Alpine images: every rebuilt datastore stays on -alpine.
+        images: Dict[str, Any] = build.load_json(build.HERE / "images.json")["images"]
+        for key in build.ALPINE_UPGRADED_IMAGES:
+            source: str = images[key]["source"]
+            self.assertTrue(source.endswith("-alpine"), (key, source))
 
     def test_the_mirror_builds_what_it_does_not_copy(self) -> None:
         result = subprocess.run(
@@ -781,22 +807,84 @@ class GoogleCloudDeployerTest(unittest.TestCase):
         )
         lines: List[str] = result.stdout.splitlines()
         registry: str = self.edition["registry"]
-        source: str = build.load_json(build.HERE / "images.json")["images"]["postgres"]["source"]
+        images: Dict[str, Any] = build.load_json(build.HERE / "images.json")["images"]
 
         builds: List[str] = [line for line in lines if line.startswith("+ docker buildx build ")]
-        self.assertEqual(len(builds), 1, result.stdout)
-        self.assertIn(f"--build-arg SOURCE={source} ", builds[0])
-        self.assertIn(
-            "--annotation manifest:com.googleapis.cloudmarketplace.product.service.name="
-            f"services/{self.edition['serviceName']} ",
-            builds[0],
-        )
-        self.assertIn(f"--tag {registry}/postgres:1.2.3 --tag {registry}/postgres:1.2 ", builds[0])
-        self.assertTrue(builds[0].endswith("/postgres"), builds[0])
+        self.assertEqual(len(builds), 3, result.stdout)
+
+        expected_contexts: Dict[str, Tuple[str, str]] = {
+            "postgres": ("postgres", "/postgres"),
+            "clickhouse": ("clickhouse-server", "/alpine-upgrade"),
+            "valkey": ("valkey", "/alpine-upgrade"),
+        }
+        for key, (name, context_suffix) in expected_contexts.items():
+            source: str = images[key]["source"]
+            matching: List[str] = [line for line in builds if f"--build-arg SOURCE={source} " in line]
+            self.assertEqual(len(matching), 1, (key, builds))
+            self.assertIn(
+                "--annotation manifest:com.googleapis.cloudmarketplace.product.service.name="
+                f"services/{self.edition['serviceName']} ",
+                matching[0],
+            )
+            self.assertIn(f"--tag {registry}/{name}:1.2.3 --tag {registry}/{name}:1.2 ", matching[0])
+            self.assertTrue(matching[0].endswith(context_suffix), matching[0])
 
         copies: List[str] = [line for line in lines if line.startswith("+ crane copy ")]
-        self.assertEqual(len(copies), 7, result.stdout)
-        self.assertFalse([line for line in copies if "/postgres:" in line])
+        self.assertEqual(len(copies), 5, result.stdout)
+        for name in ("postgres", "clickhouse-server", "valkey"):
+            self.assertFalse([line for line in copies if f"/{name}:" in line], name)
+
+    def test_azure_mirror_builds_upgraded_alpine_datastores_and_copies_oneuptime_images(self) -> None:
+        azure_out: Path = self.out / "azure-edition"
+        azure_edition: Dict[str, Any] = build.load_json(build.HERE / "editions.json")["azure"]
+        build.build("azure", "1.2.3", azure_out)
+
+        result = subprocess.run(
+            ["bash", str(build.HERE / "mirror-images.sh"), str(azure_out / "images.json"), "--dry-run"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        lines: List[str] = result.stdout.splitlines()
+        prefix: str = f"{azure_edition['registry']}/{azure_edition['repositoryPrefix']}"
+        images: Dict[str, Any] = build.load_json(build.HERE / "images.json")["images"]
+
+        builds: List[str] = [line for line in lines if line.startswith("+ docker buildx build ")]
+        self.assertEqual(len(builds), 3, result.stdout)
+
+        for key in build.ALPINE_UPGRADED_IMAGES:
+            source: str = images[key]["source"]
+            _, tag = build.split_reference(source)
+            name: str = images[key]["name"]
+            matching: List[str] = [line for line in builds if f"--build-arg SOURCE={source} " in line]
+            self.assertEqual(len(matching), 1, (key, builds))
+            self.assertIn("--platform linux/amd64 --provenance=false ", matching[0])
+            self.assertIn(f"--tag {prefix}/{name}:{tag} ", matching[0])
+            self.assertNotIn("com.googleapis.cloudmarketplace", matching[0])
+            self.assertTrue(matching[0].endswith("/alpine-upgrade"), matching[0])
+
+        copies: List[str] = [line for line in lines if line.startswith("+ crane copy ")]
+        self.assertEqual(len(copies), 5, result.stdout)
+        for name in ("postgres", "clickhouse-server", "valkey"):
+            self.assertFalse([line for line in copies if f"/{name}:" in line], name)
+
+    def test_aws_mirror_copies_every_image_with_crane_index_filter(self) -> None:
+        aws_out: Path = self.out / "aws-edition"
+        build.build("aws", "1.2.3", aws_out)
+
+        result = subprocess.run(
+            ["bash", str(build.HERE / "mirror-images.sh"), str(aws_out / "images.json"), "--dry-run"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        lines: List[str] = result.stdout.splitlines()
+        self.assertEqual([line for line in lines if "docker buildx" in line], [])
+        self.assertEqual(
+            len([line for line in lines if line.startswith("+ crane index filter ")]),
+            8,
+            result.stdout,
+        )
 
 
 class GoogleCloudUserGuideTest(unittest.TestCase):
