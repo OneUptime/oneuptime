@@ -1666,6 +1666,10 @@ pub fn read_log_resources_from_json(
 }
 
 #[cfg(test)]
+#[path = "match_rules_tests.rs"]
+mod match_rules_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::security_signals::entities::{

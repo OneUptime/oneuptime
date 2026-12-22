@@ -1822,3 +1822,7 @@ pub fn change_event_attr<'a>(attrs: &'a Map<String, Value>, key: &str) -> Option
         .map(str::trim)
         .filter(|s| !s.is_empty())
 }
+
+#[cfg(test)]
+#[path = "connections_tests.rs"]
+mod connections_tests;

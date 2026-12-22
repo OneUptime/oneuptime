@@ -1830,3 +1830,7 @@ mod tests {
         assert!(items[1].end_time.is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "story_tests.rs"]
+mod story_tests;

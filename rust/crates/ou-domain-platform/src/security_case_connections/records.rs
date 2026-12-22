@@ -1617,3 +1617,7 @@ async fn match_monitors(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "records_tests.rs"]
+mod records_tests;

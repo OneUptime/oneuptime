@@ -1209,6 +1209,10 @@ impl CloudflareBlocking {
 }
 
 #[cfg(test)]
+#[path = "blocking_tests.rs"]
+mod blocking_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use async_trait::async_trait;

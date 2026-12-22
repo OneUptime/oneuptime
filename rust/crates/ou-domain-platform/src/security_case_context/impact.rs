@@ -1860,3 +1860,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "impact_tests.rs"]
+mod impact_tests;

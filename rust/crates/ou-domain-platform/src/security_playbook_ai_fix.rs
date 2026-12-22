@@ -1329,3 +1329,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "security_playbook_ai_fix_tests.rs"]
+mod security_playbook_ai_fix_tests;

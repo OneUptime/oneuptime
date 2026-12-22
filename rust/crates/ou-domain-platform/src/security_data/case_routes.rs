@@ -1217,3 +1217,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "case_routes_tests.rs"]
+mod case_routes_tests;
