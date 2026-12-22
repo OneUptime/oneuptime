@@ -3,7 +3,8 @@
 
 use ou_runbook::{
     CodeAgentError, RunnerSandboxConfig, RunnerSandboxDriver, SandboxExecutionResult,
-    SandboxRuntimeMode, SecretRedactor, UNSANDBOXED_GLOBAL_RUNNER_REFUSAL,
+    SandboxRuntimeMode, SecretRedactor, MAX_SANDBOX_COMMAND_OUTPUT_BYTES,
+    UNSANDBOXED_GLOBAL_RUNNER_REFUSAL,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -372,4 +373,56 @@ fn a_container_gets_only_the_settings_it_is_allowed() {
             ("LANG".to_string(), "C".to_string())
         ]
     );
+}
+
+#[tokio::test]
+async fn huge_stdout_and_stderr_are_bounded_without_deadlock_or_oom() -> TestResult {
+    let dir = TempDir::new()?;
+    // Emit >5.5 MiB across both stdout and stderr so any unbounded buffer would allocate
+    // multiple megabytes and any pipe-drain deadlock would hang until timeout.
+    let result = run_on_host(
+        dir.path(),
+        "printf 'START-MARKER\\n'; \
+         head -c 3145728 /dev/zero | tr '\\0' 'A'; \
+         head -c 2621440 /dev/zero | tr '\\0' 'B' >&2; \
+         printf '\\nEND-MARKER\\n'",
+        Duration::from_secs(30),
+    )
+    .await?;
+    assert!(!result.timed_out);
+    assert_eq!(result.exit_code, Some(0));
+    assert!(
+        result.output.len() <= MAX_SANDBOX_COMMAND_OUTPUT_BYTES + 256,
+        "output length {} exceeded bounded cap {}",
+        result.output.len(),
+        MAX_SANDBOX_COMMAND_OUTPUT_BYTES
+    );
+    assert!(result.output.starts_with("START-MARKER\n"));
+    assert!(
+        result.output.contains("bytes of output left out"),
+        "expected truncation marker in bounded output"
+    );
+    assert!(result.output.ends_with("\nEND-MARKER\n"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn runaway_output_command_that_times_out_stays_bounded() -> TestResult {
+    let dir = TempDir::new()?;
+    let result = run_on_host(
+        dir.path(),
+        "printf 'RUNAWAY-HEAD\\n'; while true; do printf '%01024d\\n' 0; done",
+        Duration::from_secs(1),
+    )
+    .await?;
+    assert!(result.timed_out);
+    assert_eq!(result.exit_code, None);
+    assert!(
+        result.output.len() <= MAX_SANDBOX_COMMAND_OUTPUT_BYTES + 256,
+        "timed-out runaway output length {} exceeded bounded cap {}",
+        result.output.len(),
+        MAX_SANDBOX_COMMAND_OUTPUT_BYTES
+    );
+    assert!(result.output.starts_with("RUNAWAY-HEAD\n"));
+    Ok(())
 }

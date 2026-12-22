@@ -6,7 +6,7 @@ use ou_config::EnvSource;
 use rustix::process::{Pid, Signal};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -1164,10 +1164,95 @@ pub(super) const COMMAND_OUTPUT_DRAIN_GRACE: Duration = Duration::from_secs(2);
 /// `CONTAINER_REMOVE_TIMEOUT_MS`).
 pub(super) const CONTAINER_REMOVE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Maximum combined stdout+stderr bytes retained in memory for a code-agent sandbox command
+/// (256 KiB head + 768 KiB tail = 1 MiB) so runaway commands cannot OOM the Runner.
+pub const MAX_SANDBOX_COMMAND_OUTPUT_BYTES: usize = 1024 * 1024;
+const SANDBOX_OUTPUT_KEEP_HEAD_BYTES: usize = 256 * 1024;
+const SANDBOX_OUTPUT_KEEP_TAIL_BYTES: usize =
+    MAX_SANDBOX_COMMAND_OUTPUT_BYTES - SANDBOX_OUTPUT_KEEP_HEAD_BYTES;
+/// Bounded in-flight chunk channel capacity between pipe reader tasks and the collector
+/// (64 x 8 KiB = at most 512 KiB buffered in flight).
+const SANDBOX_OUTPUT_CHANNEL_CAPACITY: usize = 64;
+
+/// Head+tail bounded byte accumulator for sandbox command output (matching Node's
+/// `executeSpawnedCommand` bounded head/tail capture without unbounded memory growth).
+struct BoundedSandboxOutput {
+    head: Vec<u8>,
+    tail: VecDeque<u8>,
+    head_max: usize,
+    tail_max: usize,
+    dropped_bytes: usize,
+}
+
+impl BoundedSandboxOutput {
+    fn new(head_max: usize, tail_max: usize) -> Self {
+        Self {
+            head: Vec::new(),
+            tail: VecDeque::new(),
+            head_max,
+            tail_max,
+            dropped_bytes: 0,
+        }
+    }
+
+    fn push(&mut self, mut chunk: &[u8]) {
+        if self.head.len() < self.head_max {
+            let room = self.head_max - self.head.len();
+            let take = chunk.len().min(room);
+            self.head.extend_from_slice(&chunk[..take]);
+            chunk = &chunk[take..];
+        }
+        if chunk.is_empty() {
+            return;
+        }
+        if self.tail_max == 0 {
+            self.dropped_bytes = self.dropped_bytes.saturating_add(chunk.len());
+            return;
+        }
+        if chunk.len() >= self.tail_max {
+            let skip = chunk.len() - self.tail_max;
+            self.dropped_bytes = self
+                .dropped_bytes
+                .saturating_add(self.tail.len())
+                .saturating_add(skip);
+            self.tail.clear();
+            self.tail.extend(&chunk[skip..]);
+            return;
+        }
+        let overflow = (self.tail.len() + chunk.len()).saturating_sub(self.tail_max);
+        if overflow > 0 {
+            self.tail.drain(..overflow);
+            self.dropped_bytes = self.dropped_bytes.saturating_add(overflow);
+        }
+        self.tail.extend(chunk);
+    }
+
+    fn finish(mut self) -> String {
+        if self.dropped_bytes == 0 {
+            if self.tail.is_empty() {
+                return String::from_utf8_lossy(&self.head).into_owned();
+            }
+            let mut combined = Vec::with_capacity(self.head.len() + self.tail.len());
+            combined.extend_from_slice(&self.head);
+            combined.extend(self.tail);
+            return String::from_utf8_lossy(&combined).into_owned();
+        }
+        let head_text = String::from_utf8_lossy(&self.head);
+        let tail_bytes = self.tail.make_contiguous();
+        let tail_text = String::from_utf8_lossy(tail_bytes);
+        format!(
+            "{head_text}\n... [{} bytes of output left out: the command printed more than the {} byte limit] ...\n{tail_text}",
+            self.dropped_bytes,
+            self.head_max + self.tail_max,
+        )
+    }
+}
+
 /// Runs `cmd` for at most `timeout`, as Node's `executeSpawnedCommand` runs a command:
 /// with no input, in a process group of its own, its output (stdout and stderr in the
-/// order they arrived) redacted. A command out of time is killed with everything it
-/// started and its container removed (`removal`), and what it printed until then kept.
+/// order they arrived, bounded to [`MAX_SANDBOX_COMMAND_OUTPUT_BYTES`]) redacted. A command
+/// out of time is killed with everything it started and its container removed (`removal`),
+/// and what it printed until then kept.
 pub(super) async fn run_command_with_timeout(
     mut cmd: Command,
     timeout: Duration,
@@ -1181,15 +1266,22 @@ pub(super) async fn run_command_with_timeout(
     #[cfg(unix)]
     cmd.process_group(0);
     let mut child = cmd.spawn().map_err(io_failure("failed to spawn command"))?;
-    let (sender, mut arrived) = tokio::sync::mpsc::unbounded_channel();
+    let (sender, mut arrived) = tokio::sync::mpsc::channel(SANDBOX_OUTPUT_CHANNEL_CAPACITY);
     tokio::spawn(forward_output(child.stdout.take(), sender.clone()));
     tokio::spawn(forward_output(child.stderr.take(), sender));
 
-    let mut output = Vec::new();
+    let mut output = BoundedSandboxOutput::new(
+        SANDBOX_OUTPUT_KEEP_HEAD_BYTES,
+        SANDBOX_OUTPUT_KEEP_TAIL_BYTES,
+    );
+    let mut arrived_open = true;
     let deadline = tokio::time::Instant::now() + timeout;
     let exit = loop {
         tokio::select! {
-            Some(chunk) = arrived.recv() => output.extend(chunk),
+            chunk = arrived.recv(), if arrived_open => match chunk {
+                Some(chunk) => output.push(&chunk),
+                None => arrived_open = false,
+            },
             status = child.wait() => break Some(status.map_err(io_failure("command wait error"))?),
             () = tokio::time::sleep_until(deadline) => break None,
         }
@@ -1202,18 +1294,20 @@ pub(super) async fn run_command_with_timeout(
     }
 
     // What is still on its way.
-    let grace = tokio::time::sleep(COMMAND_OUTPUT_DRAIN_GRACE);
-    tokio::pin!(grace);
-    while let Some(chunk) = tokio::select! {
-        chunk = arrived.recv() => chunk,
-        () = &mut grace => None,
-    } {
-        output.extend(chunk);
+    if arrived_open {
+        let grace = tokio::time::sleep(COMMAND_OUTPUT_DRAIN_GRACE);
+        tokio::pin!(grace);
+        while let Some(chunk) = tokio::select! {
+            chunk = arrived.recv() => chunk,
+            () = &mut grace => None,
+        } {
+            output.push(&chunk);
+        }
     }
 
     Ok(SandboxExecutionResult {
         exit_code: exit.and_then(|status| status.code()),
-        output: redactor.redact(&String::from_utf8_lossy(&output), &[]),
+        output: redactor.redact(&output.finish(), &[]),
         timed_out: exit.is_none(),
     })
 }
@@ -1223,17 +1317,20 @@ pub(super) fn io_failure(context: &'static str) -> impl FnOnce(std::io::Error) -
     move |error| CodeAgentError::Io(format!("{context}: {error}"))
 }
 
-/// Sends on what `pipe` carries as it arrives. Once the command is done with, nobody
-/// takes it: it is read on and let go, so a program the command left running is not cut
-/// off mid-write (Node reads on and drops it too).
+/// Sends on what `pipe` carries as it arrives over a bounded channel. Once the command is
+/// done with and the receiver is dropped, it keeps reading and discarding until EOF so a
+/// program the command left running is never cut off mid-write or blocked on a full pipe.
 pub(super) async fn forward_output(
     pipe: Option<impl tokio::io::AsyncRead + Unpin>,
-    sender: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+    sender: tokio::sync::mpsc::Sender<Vec<u8>>,
 ) {
     let Some(mut pipe) = pipe else { return };
     let mut chunk = vec![0u8; 8192];
+    let mut receiver_open = true;
     while let Ok(read @ 1..) = tokio::io::AsyncReadExt::read(&mut pipe, &mut chunk).await {
-        let _ = sender.send(chunk[..read].to_vec());
+        if receiver_open && sender.send(chunk[..read].to_vec()).await.is_err() {
+            receiver_open = false;
+        }
     }
 }
 
@@ -1261,4 +1358,35 @@ pub(super) async fn remove_container(mut removal: Command) {
         .stderr(Stdio::null())
         .kill_on_drop(true);
     let _ = tokio::time::timeout(CONTAINER_REMOVE_TIMEOUT, removal.status()).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BoundedSandboxOutput;
+
+    #[test]
+    fn bounded_sandbox_output_preserves_exact_fit_and_truncates_middle() {
+        let mut exact = BoundedSandboxOutput::new(4, 6);
+        exact.push(b"abcdefghij");
+        assert_eq!(exact.finish(), "abcdefghij");
+
+        let mut head_only = BoundedSandboxOutput::new(4, 0);
+        head_only.push(b"abcdefgh");
+        let text = head_only.finish();
+        assert!(text.starts_with("abcd\n... [4 bytes of output left out:"));
+
+        let mut multi = BoundedSandboxOutput::new(4, 6);
+        for chunk in [b"ab".as_slice(), b"cd", b"ef", b"gh", b"ij", b"kl"] {
+            multi.push(chunk);
+        }
+        let text = multi.finish();
+        assert!(text.starts_with("abcd\n... [2 bytes of output left out:"));
+        assert!(text.ends_with("ghijkl"));
+
+        let mut oversized = BoundedSandboxOutput::new(3, 4);
+        oversized.push(b"0123456789abcdef");
+        let text = oversized.finish();
+        assert!(text.starts_with("012\n... [9 bytes of output left out:"));
+        assert!(text.ends_with("cdef"));
+    }
 }
