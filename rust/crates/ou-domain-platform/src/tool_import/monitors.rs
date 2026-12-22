@@ -1276,5 +1276,83 @@ mod tests {
             monitor_problem(&monitor("Ping", Some("[fe80::1%eth0]"))),
             None
         );
+
+        // hostname_from_authority + bracketed IPv6 + port + user@authority + error paths
+        assert_eq!(
+            hostname_from_authority("user@api.example.com:8443"),
+            Ok("api.example.com:8443".to_string())
+        );
+        assert_eq!(
+            hostname_from_authority("api.example.com:"),
+            Ok("api.example.com".to_string())
+        );
+        assert_eq!(
+            hostname_from_authority("[2001:db8::1]:443"),
+            Ok("[2001:db8::1]:443".to_string())
+        );
+        assert_eq!(
+            hostname_from_authority("[2001:db8::1]"),
+            Ok("[2001:db8::1]".to_string())
+        );
+        assert!(hostname_from_authority("[not-ipv6]").is_err());
+        assert!(hostname_from_authority("2001:db8::1").is_ok());
+
+        // to_url_with_bracketed_ipv6_host + parse_destination + is_lookup_name
+        assert_eq!(
+            to_url_with_bracketed_ipv6_host("https://user@2001:db8::1/health"),
+            "https://user@[2001:db8::1]/health"
+        );
+        assert!(parse_destination("  ", "Ping").is_err());
+        assert!(parse_destination("example.com:", "Ping").is_err());
+        assert!(parse_destination("https://example.com", "Manual").is_ok());
+        assert!(is_lookup_name("_dmarc.example.com."));
+        assert!(!is_lookup_name(""));
+        assert!(!is_lookup_name("-bad.example.com"));
+
+        // address_key_of across DNS, Port (object + number), Website (both pointer roots), and None
+        assert_eq!(
+            address_key_of(
+                "DNS",
+                Some(&json!({
+                    "value": {
+                        "monitorStepsInstanceArray": [{
+                            "value": {
+                                "dnsMonitor": { "queryName": "API.Example.Com.", "recordType": "AAAA" }
+                            }
+                        }]
+                    }
+                }))
+            ),
+            Some("api.example.com AAAA".to_string())
+        );
+        assert_eq!(
+            address_key_of(
+                "Port",
+                Some(&json!({
+                    "monitorStepsInstanceArray": [{
+                        "value": {
+                            "monitorDestination": { "value": "DB.Internal" },
+                            "monitorDestinationPort": { "value": 5432 }
+                        }
+                    }]
+                }))
+            ),
+            Some("db.internal:5432".to_string())
+        );
+        assert_eq!(
+            address_key_of(
+                "Website",
+                Some(&json!({
+                    "monitorStepsInstanceArray": [{
+                        "value": {
+                            "monitorDestination": "https://Example.COM/status",
+                            "monitorDestinationPort": 443
+                        }
+                    }]
+                }))
+            ),
+            Some("https://example.com/status".to_string())
+        );
+        assert_eq!(address_key_of("Website", None), None);
     }
 }

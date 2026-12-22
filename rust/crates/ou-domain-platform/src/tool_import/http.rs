@@ -970,4 +970,314 @@ mod tests {
         assert_eq!(stray.message, "A request path must stay on the tool's API.");
         Ok(())
     }
+
+    #[tokio::test]
+    async fn client_handles_constructor_guards_retries_pacing_error_shapes_and_local_transport(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // RealPacer basic smoke test
+        let real_pacer = RealPacer;
+        assert!(real_pacer.now_ms() > 0);
+        real_pacer.sleep(1).await;
+
+        let empty_script = Arc::new(Script {
+            answers: Mutex::new(Vec::new()),
+            seen: Mutex::new(Vec::new()),
+        });
+        let base_opts = ClientOptions {
+            tool_name: "Opsgenie".into(),
+            base_url: "https://api.opsgenie.com".into(),
+            base_path: "/api".into(),
+            allow_http: false,
+            allowed_hosts: vec!["api.opsgenie.com".into()],
+            min_request_interval_ms: 500,
+            headers: vec![("Authorization".into(), "GenieKey my-secret-token".into())],
+            secrets: vec!["my-secret-token".into(), "abc".into()],
+            max_requests: 20,
+            deadline_at_ms: 100_000,
+            request_timeout_ms: 5_000,
+        };
+        assert!(format!("{base_opts:?}").contains("Opsgenie"));
+        assert_eq!(host_of("http://api.opsgenie.com", false), "");
+        assert_eq!(host_of("http://api.opsgenie.com", true), "api.opsgenie.com");
+        assert_eq!(host_of("not-a-url", true), "");
+
+        // Constructor rejections: host not allowed, invalid base_path variants
+        for mut bad in [
+            ClientOptions {
+                base_url: "https://evil.example.com".into(),
+                ..base_opts.clone()
+            },
+            ClientOptions {
+                base_path: "no-leading-slash".into(),
+                ..base_opts.clone()
+            },
+            ClientOptions {
+                base_path: "/trailing/".into(),
+                ..base_opts.clone()
+            },
+            ClientOptions {
+                base_path: "/a//b".into(),
+                ..base_opts.clone()
+            },
+            ClientOptions {
+                base_path: "/a/../b".into(),
+                ..base_opts.clone()
+            },
+        ] {
+            bad.tool_name = "Opsgenie".into();
+            let err = ToolImportHttpClient::new(
+                bad,
+                Arc::clone(&empty_script) as Arc<dyn ToolImportTransport>,
+                Arc::new(FakeTime::default()),
+            )
+            .err()
+            .ok_or("expected constructor rejection")?;
+            assert!(err.message().contains("own address"));
+        }
+
+        // Pacing + non-JSON 200 + 500 retry recovery + 429 x-ratelimit-reset (relative & epoch) + RFC2822 retry-after + 403/404/400 error shapes
+        let script = Arc::new(Script {
+            answers: Mutex::new(vec![
+                answer(200, json!({"ok": 1}), &[]),
+                HttpResponse {
+                    status: 200,
+                    headers: HashMap::new(),
+                    body_json: None,
+                },
+                answer(502, json!({}), &[("retry-after", "1")]),
+                answer(200, json!({"recovered": true}), &[]),
+                answer(429, json!({}), &[("x-ratelimit-reset", "2")]),
+                answer(429, json!({}), &[("x-ratelimit-reset", "2000000000")]),
+                answer(
+                    429,
+                    json!({}),
+                    &[("retry-after", "Wed, 21 Oct 2015 07:28:00 GMT")],
+                ),
+                answer(429, json!({}), &[]),
+                answer(200, json!({"after429": true}), &[]),
+                answer(
+                    403,
+                    json!({"errors": [{"message": "forbidden my-secret-token"}]}),
+                    &[],
+                ),
+                answer(404, json!({"error": {"errormessage": "not here"}}), &[]),
+                answer(400, json!({"detail": "bad input"}), &[]),
+                answer(422, json!({"message": "unprocessable"}), &[]),
+            ]),
+            seen: Mutex::new(Vec::new()),
+        });
+        let time = Arc::new(FakeTime {
+            now: Mutex::new(1_000),
+        });
+        let mut c = ToolImportHttpClient::new(
+            ClientOptions {
+                deadline_at_ms: 3_000_000_000_000,
+                ..base_opts.clone()
+            },
+            Arc::clone(&script) as Arc<dyn ToolImportTransport>,
+            Arc::clone(&time) as Arc<dyn Pacer>,
+        )
+        .map_err(|e| e.message().to_string())?;
+        assert_eq!(
+            c.get_json("/a", &[]).await.map_err(|e| e.message)?,
+            json!({"ok": 1})
+        );
+        assert_eq!(c.request_count(), 1);
+        // Second request paces by 500ms and hits non-JSON 200 -> BadResponse
+        let bad_resp = c
+            .get_json("/b", &[])
+            .await
+            .err()
+            .ok_or("expected BadResponse")?;
+        assert_eq!(bad_resp.kind, HttpErrorKind::BadResponse);
+        // 502 retries once then succeeds
+        assert_eq!(
+            c.get_json("/c", &[]).await.map_err(|e| e.message)?,
+            json!({"recovered": true})
+        );
+        // 429 retries across x-ratelimit-reset relative/epoch, RFC2822 retry-after, exponential backoff
+        assert_eq!(
+            c.get_json("/d", &[]).await.map_err(|e| e.message)?,
+            json!({"after429": true})
+        );
+        let e403 = c.get_json("/e", &[]).await.err().ok_or("403")?;
+        assert_eq!(e403.kind, HttpErrorKind::Forbidden);
+        assert!(e403.message.contains("[REDACTED]"));
+        let e404 = c.get_json("/f", &[]).await.err().ok_or("404")?;
+        assert_eq!(e404.kind, HttpErrorKind::NotFound);
+        assert!(e404.message.contains("not here"));
+        let e400 = c.get_json("/g", &[]).await.err().ok_or("400")?;
+        assert_eq!(e400.kind, HttpErrorKind::Rejected);
+        assert!(e400.message.contains("bad input"));
+        let e422 = c.get_json("/h", &[]).await.err().ok_or("422")?;
+        assert!(e422.message.contains("unprocessable"));
+
+        // Exhausted 500s -> Unavailable; exhausted 429s -> RateLimited; deadline exceeded -> BudgetExhausted; failure exhaustion -> Unavailable
+        let fail_script = Arc::new(Script {
+            answers: Mutex::new(vec![
+                answer(500, json!({}), &[]),
+                answer(500, json!({}), &[]),
+                answer(500, json!({}), &[]),
+                answer(500, json!({}), &[]),
+            ]),
+            seen: Mutex::new(Vec::new()),
+        });
+        let mut c500 = ToolImportHttpClient::new(
+            ClientOptions {
+                deadline_at_ms: 10_000_000,
+                ..base_opts.clone()
+            },
+            fail_script,
+            Arc::new(FakeTime::default()),
+        )
+        .map_err(|e| e.message().to_string())?;
+        let err500 = c500.get_json("/x", &[]).await.err().ok_or("500")?;
+        assert_eq!(err500.kind, HttpErrorKind::Unavailable);
+        assert_eq!(err500.status, Some(500));
+
+        // Transport failure exhaustion
+        let mut cfail = ToolImportHttpClient::new(
+            ClientOptions {
+                deadline_at_ms: 10_000_000,
+                ..base_opts.clone()
+            },
+            empty_script,
+            Arc::new(FakeTime::default()),
+        )
+        .map_err(|e| e.message().to_string())?;
+        let err_fail = cfail.get_json("/x", &[]).await.err().ok_or("fail")?;
+        assert_eq!(err_fail.kind, HttpErrorKind::Unavailable);
+        assert_eq!(err_fail.status, None);
+
+        // 429 past deadline -> RateLimited
+        let rl_script = Arc::new(Script {
+            answers: Mutex::new(vec![answer(429, json!({}), &[("retry-after", "30")])]),
+            seen: Mutex::new(Vec::new()),
+        });
+        let mut crl = ToolImportHttpClient::new(
+            ClientOptions {
+                deadline_at_ms: 5_000,
+                ..base_opts.clone()
+            },
+            rl_script,
+            Arc::new(FakeTime::default()),
+        )
+        .map_err(|e| e.message().to_string())?;
+        assert_eq!(
+            crl.get_json("/x", &[]).await.err().ok_or("429")?.kind,
+            HttpErrorKind::RateLimited
+        );
+
+        // Already past deadline -> BudgetExhausted
+        let mut cdead = ToolImportHttpClient::new(
+            ClientOptions {
+                deadline_at_ms: 100,
+                ..base_opts.clone()
+            },
+            Arc::new(Script {
+                answers: Mutex::new(Vec::new()),
+                seen: Mutex::new(Vec::new()),
+            }),
+            Arc::new(FakeTime {
+                now: Mutex::new(200),
+            }),
+        )
+        .map_err(|e| e.message().to_string())?;
+        assert_eq!(
+            cdead.get_json("/x", &[]).await.err().ok_or("dead")?.kind,
+            HttpErrorKind::BudgetExhausted
+        );
+
+        // clean_message truncation > 300 chars and short secret (<4 chars) untouched
+        let long_msg = format!("abc my-secret-token {}", "z".repeat(400));
+        let cleaned = clean_message(&long_msg, &["my-secret-token".into(), "abc".into()]);
+        assert!(cleaned.starts_with("abc [REDACTED]"));
+        assert!(cleaned.ends_with('…'));
+        assert_eq!(cleaned.chars().count(), MAX_MESSAGE_EXCERPT_LENGTH + 1);
+
+        // LocalTransport against live axum server + refused unknown host
+        let app = axum::Router::new().route(
+            "/v2/ping",
+            axum::routing::get(|| async { axum::Json(json!({"pong": true})) }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let transport = LocalTransport::new(HashMap::from([(
+            "api.opsgenie.com".to_string(),
+            format!("http://{addr}"),
+        )]));
+        let ok = transport
+            .send(HttpRequest {
+                url: "https://api.opsgenie.com/v2/ping?k=1".into(),
+                headers: vec![("X-Test".into(), "1".into())],
+                timeout_ms: 5_000,
+            })
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(ok.status, 200);
+        assert_eq!(ok.body_json, Some(json!({"pong": true})));
+        let refused = transport
+            .send(HttpRequest {
+                url: "https://other.example.com/v2/ping".into(),
+                headers: Vec::new(),
+                timeout_ms: 5_000,
+            })
+            .await;
+        assert!(matches!(refused, Err(TransportError::Refused(_))));
+
+        // CatalogTransport refuses invalid URLs, non-https, and hosts outside allowed_hosts,
+        // and fails cleanly when resolving a nonexistent allowed host.
+        let cat = CatalogTransport::new(vec!["nonexistent.invalid".to_string()]);
+        let bad_url = cat
+            .send(HttpRequest {
+                url: "not a url".into(),
+                headers: Vec::new(),
+                timeout_ms: 1000,
+            })
+            .await;
+        assert!(matches!(bad_url, Err(TransportError::Refused(_))));
+        let http_scheme = cat
+            .send(HttpRequest {
+                url: "http://nonexistent.invalid/v1".into(),
+                headers: Vec::new(),
+                timeout_ms: 1000,
+            })
+            .await;
+        assert!(matches!(http_scheme, Err(TransportError::Refused(_))));
+        let wrong_host = cat
+            .send(HttpRequest {
+                url: "https://other.invalid/v1".into(),
+                headers: Vec::new(),
+                timeout_ms: 1000,
+            })
+            .await;
+        assert!(matches!(wrong_host, Err(TransportError::Refused(_))));
+        let unresolvable = cat
+            .send(HttpRequest {
+                url: "https://nonexistent.invalid/v1".into(),
+                headers: Vec::new(),
+                timeout_ms: 1000,
+            })
+            .await;
+        assert!(matches!(unresolvable, Err(TransportError::Failed(_))));
+
+        // resolve() covers IP literal, bracketed IPv6, and localhost resolution; one_try clamps timeout.
+        assert_eq!(
+            resolve(&Url::parse("https://127.0.0.1/x")?).await.ok(),
+            Some(vec!["127.0.0.1".parse()?])
+        );
+        assert_eq!(
+            resolve(&Url::parse("https://[::1]/x")?).await.ok(),
+            Some(vec!["::1".parse()?])
+        );
+        assert!(!resolve(&Url::parse("https://localhost/x")?)
+            .await
+            .unwrap_or_default()
+            .is_empty());
+        assert_eq!(one_try(0).request_timeout, Duration::from_millis(1));
+        Ok(())
+    }
 }

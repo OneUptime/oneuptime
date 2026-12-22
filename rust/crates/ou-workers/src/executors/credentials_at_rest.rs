@@ -935,14 +935,14 @@ mod tests {
         // Expired deadline & unreachable pool error paths on mask_webhook_logs, mask_sending_lines, and helpers
         let now = Utc::now();
         let day_ago = now - chrono::Duration::days(1);
-        assert!(!mask_webhook_logs(&pool, day_ago, &expired).await);
-        assert!(!mask_sending_lines(&pool, day_ago, &expired).await);
+        assert!(!mask_webhook_logs(&pool, Some(day_ago), Some(&expired)).await);
+        assert!(!mask_sending_lines(&pool, Some(day_ago), Some(&expired)).await);
 
         let bad_pool = sqlx::postgres::PgPoolOptions::new()
             .acquire_timeout(StdDuration::from_millis(100))
             .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
-        assert!(!mask_webhook_logs(&bad_pool, day_ago, &JobDeadline::none()).await);
-        assert!(!mask_sending_lines(&bad_pool, day_ago, &JobDeadline::none()).await);
+        assert!(!mask_webhook_logs(&bad_pool, Some(day_ago), Some(&JobDeadline::none())).await);
+        assert!(!mask_sending_lines(&bad_pool, Some(day_ago), Some(&JobDeadline::none())).await);
         let bad_err = sqlx::query("SELECT 1").execute(&bad_pool).await.err();
         if let Some(err) = bad_err {
             let dummy_target = column("Twilio config", "ProjectCallSMSConfig", "twilioAuthToken");

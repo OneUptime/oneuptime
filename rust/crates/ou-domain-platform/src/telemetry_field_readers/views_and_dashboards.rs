@@ -962,3 +962,177 @@ pub async fn dashboard_readers(
         .collect();
     named_or_counted(service, props, project_id, "Dashboard", found).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor, UserType};
+    use serde_json::json;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn saved_view_and_dashboard_readers_find_fields_and_respect_rbac_in_live_pg(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let project_id = Uuid::new_v4();
+        let log_view_id = Uuid::new_v4();
+        let trace_view_id = Uuid::new_v4();
+        let exc_view_id = Uuid::new_v4();
+        let dash_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'Field Readers Test', $2, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("fr-proj-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "LogSavedView" ("_id", "version", "projectId", "name", "columns", "pageSize", "isDefault", "query", "scope", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Errors with Email', '[]'::jsonb, 50, false, $3, '{}'::jsonb, NOW(), NOW())"#,
+        )
+        .bind(log_view_id)
+        .bind(project_id)
+        .bind(json!({
+            "attributes": { "user.email": "alice@example.com", "http.path": "*checkout*" },
+            "body": "email"
+        }))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "TraceSavedView" ("_id", "version", "projectId", "name", "isDefault", "query", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Slow Spans', false, $3, NOW(), NOW())"#,
+        )
+        .bind(trace_view_id)
+        .bind(project_id)
+        .bind(json!({
+            "attributes": { "user.email": { "_type": "EqualTo", "value": "bob@example.com" } }
+        }))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "ExceptionSavedView" ("_id", "version", "projectId", "name", "isDefault", "query", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Auth Crashes', false, $3, NOW(), NOW())"#,
+        )
+        .bind(exc_view_id)
+        .bind(project_id)
+        .bind(json!({ "message": "token" }))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "Dashboard" ("_id", "version", "projectId", "name", "slug", "dashboardViewConfig", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Telemetry Ops', $3, $4, NOW(), NOW())"#,
+        )
+        .bind(dash_id)
+        .bind(project_id)
+        .bind(format!("fr-dash-{}", dash_id.simple()))
+        .bind(json!({
+            "variables": [{
+                "id": "v1",
+                "name": "email",
+                "type": "Telemetry Attribute",
+                "attributeKey": "user.email",
+                "telemetryType": "Log"
+            }],
+            "components": [{
+                "id": "c1",
+                "componentType": "Log",
+                "arguments": {
+                    "title": "Recent Logs",
+                    "logQuery": { "attributes": { "user.email": "alice@example.com" } }
+                }
+            }]
+        }))
+        .execute(&pool)
+        .await?;
+
+        // Test pinning & partial-filter utilities in parent module
+        let mut pinned = BTreeMap::new();
+        pin(
+            &mut pinned,
+            "env",
+            Some(vec!["prod".into(), "stage".into()]),
+        );
+        pin(&mut pinned, "env", Some(vec!["prod".into()]));
+        assert_eq!(pinned.get("env"), Some(&vec!["prod".to_string()]));
+        pin_attributes(&mut pinned, &json!({ "region": "us-east-1", " ": "skip" }));
+        assert_eq!(
+            pinned.get(&format!("{PINNED_ATTRIBUTE_PREFIX}region")),
+            Some(&vec!["us-east-1".to_string()])
+        );
+        assert!(is_partial_filter_value(&json!("*secret*")));
+        assert!(is_partial_filter_value(
+            &json!({ "_type": "Search", "value": "abc" })
+        ));
+        assert!(!is_partial_filter_value(&json!("exact")));
+        assert_eq!(
+            read_text_list(&json!(["INFO", "ERROR"])),
+            Some(vec!["INFO".to_string(), "ERROR".to_string()])
+        );
+
+        let root_props = InteractionProps::root();
+        let pid_str = project_id.to_string();
+        let matcher = |reference: &FieldReference| {
+            reference.signal == Signal::Log
+                && reference.part == FieldPart::Attributes
+                && reference.key.as_deref() == Some("user.email")
+        };
+        let q = ReaderQuestion::Field(&matcher);
+
+        let sv_readers = saved_view_readers(&service, &root_props, &pid_str, q).await;
+        assert!(sv_readers.is_checked);
+        assert_eq!(sv_readers.readers.len(), 1);
+        assert_eq!(sv_readers.readers[0].name, "Errors with Email");
+
+        let dash_res = dashboard_readers(&service, &root_props, &pid_str, q).await;
+        assert!(dash_res.is_checked);
+        assert_eq!(dash_res.readers.len(), 1);
+        assert_eq!(dash_res.readers[0].name, "Telemetry Ops");
+
+        // Restricted user without read permission gets hidden_count instead of names!
+        let restricted = InteractionProps {
+            tenant_id: Some(pid_str.clone()),
+            user_id: Some(Uuid::new_v4().to_string()),
+            user_type: UserType::User,
+            ..Default::default()
+        };
+        let hidden_dash = dashboard_readers(&service, &restricted, &pid_str, q).await;
+        assert!(hidden_dash.readers.is_empty());
+        assert_eq!(hidden_dash.hidden_count, 1);
+
+        // Cleanup
+        let _ = sqlx::query(r#"DELETE FROM "Dashboard" WHERE "_id" = $1"#)
+            .bind(dash_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "ExceptionSavedView" WHERE "_id" = $1"#)
+            .bind(exc_view_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "TraceSavedView" WHERE "_id" = $1"#)
+            .bind(trace_view_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "LogSavedView" WHERE "_id" = $1"#)
+            .bind(log_view_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "Project" WHERE "_id" = $1"#)
+            .bind(project_id)
+            .execute(&pool)
+            .await;
+        Ok(())
+    }
+}

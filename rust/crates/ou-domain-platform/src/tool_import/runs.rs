@@ -1357,9 +1357,18 @@ mod tests {
 
     use super::*;
     use crate::state::blocks_private_addresses_from_env;
+    use crate::tool_import::adapters::fixture_api::{
+        context as fixture_context, json as ok_json, FixtureApi,
+    };
+    use crate::tool_import::types::item_key;
     use ou_config::EnvSource;
+    use ou_db_pg::hooks::PgHookRegistry;
+    use ou_db_pg::props::{PlanType, UserPermission, UserTenantAccessPermission};
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+    use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+    type LiveResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
     /// The settings of a server that keeps off private networks, as OneUptime
     /// Cloud does, or of one that may reach its own.
@@ -1494,6 +1503,493 @@ mod tests {
                 api_key: "og-key".to_string(),
                 ..ToolImportCredentials::default()
             }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unit_check_read_upload_permissions_and_helpers_cover_validation_paths() -> TestResult {
+        let s = settings(true);
+        assert!(format!("{s:?}").contains("RunSettings"));
+        check_read_request(
+            &json!({ "source": "PagerDuty", "region": "US", "apiKey": "pd-key" }),
+            &s,
+        )?;
+        assert!(check_read_request(&json!({ "source": "Unknown" }), &s).is_err());
+        assert!(check_read_request(&json!({ "source": "UptimeKuma", "apiKey": "k" }), &s).is_err());
+        assert!(check_read_request(
+            &json!({ "source": "PagerDuty", "region": "US", "apiKey": "" }),
+            &s
+        )
+        .is_err());
+        assert!(check_read_request(
+            &json!({ "source": "PagerDuty", "region": "US", "apiKey": "has space" }),
+            &s
+        )
+        .is_err());
+
+        let now = Utc::now();
+        // read_upload validation + success with valid Uptime Kuma metrics export
+        assert!(read_upload(&json!({ "source": "PagerDuty" }), now).is_err());
+        assert!(read_upload(&json!({ "source": "UptimeKuma", "content": "   " }), now).is_err());
+        let valid_kuma = "monitor_status{monitor_name=\"Web\",monitor_type=\"http\",monitor_url=\"https://kuma.example.com\"} 1\n";
+        let (src, snap) = read_upload(
+            &json!({ "source": "UptimeKuma", "fileName": "metrics.txt", "content": valid_kuma }),
+            now,
+        )?;
+        assert_eq!(src, ToolImportSource::UptimeKuma);
+        assert_eq!(snap.monitors.len(), 1);
+
+        // assert_can_import_anything
+        assert!(assert_can_import_anything(ToolImportSource::PagerDuty, |_| true).is_ok());
+        assert!(assert_can_import_anything(ToolImportSource::PagerDuty, |_| false).is_err());
+
+        // run_id_of + describe_failure
+        let id = Uuid::new_v4();
+        assert_eq!(
+            run_id_of(&json!({ "data": { "runId": id.to_string() } })).as_deref(),
+            Some(id.to_string().as_str())
+        );
+        assert_eq!(
+            run_id_of(&json!({ "runId": id.to_string() })).as_deref(),
+            Some(id.to_string().as_str())
+        );
+        assert_eq!(run_id_of(&json!({ "runId": "not-a-uuid" })), None);
+        assert_eq!(
+            describe_failure(&ReadError::Read(String::new()), &[]),
+            "Something went wrong."
+        );
+        assert_eq!(
+            describe_failure(
+                &ReadError::Read("leaked secret-key-123".into()),
+                &["secret-key-123".into()]
+            ),
+            "leaked [REDACTED]"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_pg_runs_lifecycle_read_upload_import_cancel_and_sweep() -> LiveResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let mut hooks = PgHookRegistry::new();
+        register_model_hooks(
+            &mut hooks,
+            &ModelHookDeps::default().with_postgres(pool.clone()),
+        )?;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                ..PgServiceConfig::default()
+            },
+        ));
+
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let other_user_id = Uuid::new_v4();
+        let team_id = Uuid::new_v4();
+        let now = Utc::now();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'Runs Co', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("runs-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        for (uid, name, email) in [
+            (user_id, "Alice", "alice@runs.test"),
+            (other_user_id, "Bob", "bob@runs.test"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug")
+                   VALUES ($1, 1, $2, $3, $4)"#,
+            )
+            .bind(uid)
+            .bind(name)
+            .bind(email)
+            .bind(format!("u-{}", uid.simple()))
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, 'Owners', 'owners')"#,
+        )
+        .bind(team_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+               VALUES ($1, 1, $2, $3, $4, TRUE)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(team_id)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission", "scope")
+               VALUES ($1, 1, $2, $3, 'ProjectOwner', FALSE, 'All')"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(team_id)
+        .execute(&pool)
+        .await?;
+
+        let run_settings = RunSettings {
+            encryption_secret: "tool-import-runs-test-secret".into(),
+            billing_enabled: false,
+            blocks_private_addresses: false,
+            ..RunSettings::default()
+        };
+        let proj_str = project_id.to_string();
+        let user_str = user_id.to_string();
+        let other_str = other_user_id.to_string();
+
+        // 1. start_read + active-run rejection + execute_run (read phase via FixtureApi!)
+        let api = Arc::new(FixtureApi::new());
+        api.route(
+            "/users",
+            vec![ok_json(json!({ "users": [], "more": false }))],
+        )
+        .route(
+            "/teams",
+            vec![ok_json(json!({
+                "teams": [{ "id": "T1", "name": "Imported SRE", "description": "Oncall" }],
+                "more": false
+            }))],
+        )
+        .route(
+            "/schedules",
+            vec![ok_json(json!({ "schedules": [], "more": false }))],
+        )
+        .route("/v3/schedules", vec![ok_json(json!({ "schedules": [] }))])
+        .route(
+            "/escalation_policies",
+            vec![ok_json(json!({ "escalation_policies": [], "more": false }))],
+        )
+        .route(
+            "/services",
+            vec![ok_json(json!({ "services": [], "more": false }))],
+        );
+
+        let (fixture_ctx, _) = fixture_context(&api, now.timestamp_millis());
+        let deps = ExecuteDeps {
+            pool: pool.clone(),
+            service: Arc::clone(&service),
+            settings: run_settings.clone(),
+            transport: fixture_ctx.transport,
+            guards_given_addresses: false,
+            pacer: fixture_ctx.pacer,
+        };
+        assert!(format!("{deps:?}").contains("ExecuteDeps"));
+
+        let run_id = start_read(
+            &pool,
+            &run_settings,
+            &proj_str,
+            &user_str,
+            &json!({ "source": "PagerDuty", "region": "US", "apiKey": "pd-live-key" }),
+            now,
+        )
+        .await?;
+        // Second active read in the same project is refused while the first is Reading.
+        assert!(start_read(
+            &pool,
+            &run_settings,
+            &proj_str,
+            &user_str,
+            &json!({ "source": "PagerDuty", "region": "US", "apiKey": "pd-live-key" }),
+            now,
+        )
+        .await
+        .is_err());
+
+        let outcome = execute_run(&deps, &run_id).await?;
+        assert_eq!(outcome, ExecuteOutcome::Read);
+
+        // 2. list_runs + get_run (returns ReadyToReview + plan!)
+        let listed = list_runs(&pool, &proj_str, &user_str, true, now).await?;
+        assert_eq!(listed["runs"].as_array().map(Vec::len), Some(1));
+        assert_eq!(listed["runs"][0]["createdByUserName"], json!("Alice"));
+        let listed_other = list_runs(&pool, &proj_str, &other_str, false, now).await?;
+        assert_eq!(listed_other["runs"].as_array().map(Vec::len), Some(0));
+
+        let rbac = RbacEngine::new();
+        let mut props = InteractionProps::for_user(user_str.clone(), Some(proj_str.clone()));
+        props.current_plan = Some(PlanType::Enterprise);
+        props.user_tenant_access_permission.insert(
+            proj_str.clone(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        assert!(get_run(
+            &pool,
+            &rbac,
+            &run_settings,
+            &props,
+            &proj_str,
+            &user_str,
+            true,
+            "bad-id",
+            now
+        )
+        .await
+        .is_err());
+        let preview = get_run(
+            &pool,
+            &rbac,
+            &run_settings,
+            &props,
+            &proj_str,
+            &user_str,
+            true,
+            &run_id,
+            now,
+        )
+        .await?;
+        assert_eq!(preview["run"]["status"], json!("ReadyToReview"));
+        assert!(preview["plan"].is_object());
+
+        // 3. start_import errors (nothing ticked) + valid start_import + execute_run (import phase!)
+        assert!(start_import(
+            &pool,
+            &proj_str,
+            &user_str,
+            &run_id,
+            &json!({ "selectedKeys": [] }),
+            now,
+        )
+        .await
+        .is_err());
+        start_import(
+            &pool,
+            &proj_str,
+            &user_str,
+            &run_id,
+            &json!({ "selectedKeys": [item_key(ToolImportResourceKind::Team, "T1")] }),
+            now,
+        )
+        .await?;
+        // Cannot start_import twice (not waiting)
+        assert!(start_import(
+            &pool,
+            &proj_str,
+            &user_str,
+            &run_id,
+            &json!({ "selectedKeys": [item_key(ToolImportResourceKind::Team, "T1")] }),
+            now,
+        )
+        .await
+        .is_err());
+
+        let import_outcome = execute_run(&deps, &run_id).await?;
+        assert_eq!(import_outcome, ExecuteOutcome::Imported);
+        // Running again on Completed run returns Nothing; cancel on Completed returns error.
+        assert_eq!(execute_run(&deps, &run_id).await?, ExecuteOutcome::Nothing);
+        assert!(cancel(&pool, &proj_str, &user_str, &run_id, now)
+            .await
+            .is_err());
+
+        let completed_view = get_run(
+            &pool,
+            &rbac,
+            &run_settings,
+            &props,
+            &proj_str,
+            &user_str,
+            true,
+            &run_id,
+            now,
+        )
+        .await?;
+        assert_eq!(completed_view["run"]["status"], json!("Completed"));
+        assert!(completed_view["report"].is_object());
+
+        // 4. keep_upload + cancel + expired preview + stale run admission + sweep
+        let snap = ToolImportSnapshot::empty(ToolImportSource::UptimeKuma, now.to_rfc3339());
+        let upload_run_1 = keep_upload(
+            &pool,
+            &proj_str,
+            &user_str,
+            ToolImportSource::UptimeKuma,
+            &snap,
+            now,
+        )
+        .await?;
+        // A second keep_upload discards the previous preview of the same user.
+        let upload_run_2 = keep_upload(
+            &pool,
+            &proj_str,
+            &user_str,
+            ToolImportSource::UptimeKuma,
+            &snap,
+            now,
+        )
+        .await?;
+        let discarded = find_run(&pool, &proj_str, &upload_run_1)
+            .await?
+            .ok_or("upload_run_1")?;
+        assert_eq!(discarded.status, "Cancelled");
+        // Cancel upload_run_2
+        cancel(&pool, &proj_str, &user_str, &upload_run_2, now).await?;
+
+        // Expired preview fails start_import and marks Expired
+        let old_time = now - Duration::milliseconds(TOOL_IMPORT_REVIEW_EXPIRES_AFTER_MS + 60_000);
+        let expired_run = keep_upload(
+            &pool,
+            &proj_str,
+            &user_str,
+            ToolImportSource::UptimeKuma,
+            &snap,
+            old_time,
+        )
+        .await?;
+        assert!(start_import(
+            &pool,
+            &proj_str,
+            &user_str,
+            &expired_run,
+            &json!({ "selectedKeys": ["Monitor:m1"] }),
+            now,
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            find_run(&pool, &proj_str, &expired_run)
+                .await?
+                .ok_or("expired")?
+                .status,
+            "Expired"
+        );
+
+        // Edge failures in execute_run: missing apiKey on Reading, missing snapshot on Importing, non-member on Importing
+        let bad_read_id = Uuid::new_v4();
+        let bad_imp_snap_id = Uuid::new_v4();
+        let bad_imp_member_id = Uuid::new_v4();
+        let stale_read_id = Uuid::new_v4();
+        let stale_preview_id = Uuid::new_v4();
+        let stale_time = now - Duration::milliseconds(TOOL_IMPORT_STALE_AFTER_MS + 60_000);
+        for (rid, src, st, snap_v, uid, ts) in [
+            (
+                bad_read_id,
+                "PagerDuty",
+                "Reading",
+                Value::Null,
+                user_id,
+                now,
+            ),
+            (
+                bad_imp_snap_id,
+                "PagerDuty",
+                "Importing",
+                Value::Null,
+                user_id,
+                now,
+            ),
+            (
+                bad_imp_member_id,
+                "PagerDuty",
+                "Importing",
+                serde_json::to_value(&snap)?,
+                other_user_id,
+                now,
+            ),
+            (
+                stale_read_id,
+                "PagerDuty",
+                "Reading",
+                Value::Null,
+                user_id,
+                stale_time,
+            ),
+            (
+                stale_preview_id,
+                "UptimeKuma",
+                "ReadyToReview",
+                serde_json::to_value(&snap)?,
+                user_id,
+                old_time,
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "ToolImportRun"
+                       ("_id", "createdAt", "updatedAt", "version", "projectId", "source", "status",
+                        "snapshot", "createdByUserId", "createdByActorType")
+                   VALUES ($1, $6, $6, 1, $2, $3, $4, $5, $7, 'System')"#,
+            )
+            .bind(rid)
+            .bind(project_id)
+            .bind(src)
+            .bind(st)
+            .bind(if snap_v.is_null() { None } else { Some(snap_v) })
+            .bind(ts)
+            .bind(uid)
+            .execute(&pool)
+            .await?;
+        }
+        assert!(matches!(
+            execute_run(&deps, &bad_read_id.to_string()).await?,
+            ExecuteOutcome::Failed(m) if m == KEY_GONE_MESSAGE
+        ));
+        assert!(matches!(
+            execute_run(&deps, &bad_imp_snap_id.to_string()).await?,
+            ExecuteOutcome::Failed(m) if m == SNAPSHOT_GONE_MESSAGE
+        ));
+        assert!(matches!(
+            execute_run(&deps, &bad_imp_member_id.to_string()).await?,
+            ExecuteOutcome::Failed(m) if m == NO_LONGER_MEMBER_MESSAGE
+        ));
+        // Sweep fails stale_read_id and expires stale_preview_id!
+        let summary = sweep(&pool, now).await?;
+        assert_eq!(
+            summary,
+            SweepSummary {
+                failed: 1,
+                expired: 1
+            }
+        );
+
+        // Stale active run auto-failed during admission of a new run
+        let stale_imp_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "ToolImportRun"
+                   ("_id", "createdAt", "updatedAt", "version", "projectId", "source", "status",
+                    "createdByUserId", "createdByActorType")
+               VALUES ($1, $3, $3, 1, $2, 'PagerDuty', 'Importing', $4, 'System')"#,
+        )
+        .bind(stale_imp_id)
+        .bind(project_id)
+        .bind(stale_time)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+        let admitted = keep_upload(
+            &pool,
+            &proj_str,
+            &user_str,
+            ToolImportSource::UptimeKuma,
+            &snap,
+            now,
+        )
+        .await?;
+        assert!(!admitted.is_empty());
+        assert_eq!(
+            find_run(&pool, &proj_str, &stale_imp_id.to_string())
+                .await?
+                .ok_or("stale_imp")?
+                .status,
+            "Failed"
         );
         Ok(())
     }

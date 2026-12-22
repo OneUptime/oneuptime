@@ -522,8 +522,38 @@ const fn is_refusal(error: &DbError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::build_router;
+    use crate::caller::PlatformAuth;
+    use crate::pg_store::PgPlatformStore;
+    use axum::body::Body;
+    use axum::http::{header, Method, Request, StatusCode};
+    use http_body_util::BodyExt;
+    use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+    use ou_db_pg::props::{PlanType, UserPermission, UserTenantAccessPermission};
+    use tower::ServiceExt;
 
     type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+    async fn post_json(
+        app: &axum::Router,
+        path: &str,
+        auth: &str,
+        tenant: &str,
+        body: Value,
+    ) -> Result<(StatusCode, Value), Box<dyn std::error::Error + Send + Sync>> {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header(header::AUTHORIZATION, auth)
+            .header("tenantid", tenant)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))?;
+        let resp = app.clone().oneshot(req).await?;
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await?.to_bytes();
+        let parsed = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        Ok((status, parsed))
+    }
 
     #[test]
     fn a_request_names_its_pages_and_the_record_by_their_ids() -> TestResult {
@@ -573,6 +603,387 @@ mod tests {
                 "{says}: {refused:?}"
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_pg_reach_routes_cover_announcements_maintenance_templates_and_public_notes(
+    ) -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let owner_id = Uuid::new_v4();
+        let note_editor_id = Uuid::new_v4();
+        let viewer_id = Uuid::new_v4();
+        let page_sending = Uuid::new_v4();
+        let page_silent = Uuid::new_v4();
+        let page_hidden_kind = Uuid::new_v4();
+        let ann_id = Uuid::new_v4();
+        let sm_state_id = Uuid::new_v4();
+        let sm_live = Uuid::new_v4();
+        let sm_hidden = Uuid::new_v4();
+        let sm_future = Uuid::new_v4();
+        let now = chrono::Utc::now();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'Reach Co', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("reach-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        for (uid, email) in [
+            (owner_id, "owner@reach.test"),
+            (note_editor_id, "editor@reach.test"),
+            (viewer_id, "viewer@reach.test"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "User" ("_id", "version", "email", "slug")
+                   VALUES ($1, 1, $2, $3)"#,
+            )
+            .bind(uid)
+            .bind(email)
+            .bind(format!("u-{}", uid.simple()))
+            .execute(&pool)
+            .await?;
+        }
+        for (pid, name, slug, show_ann, show_sm, send_notif) in [
+            (page_sending, "Sending", "sending", true, true, true),
+            (page_silent, "Silent", "silent", true, true, false),
+            (
+                page_hidden_kind,
+                "HiddenKind",
+                "hidden-kind",
+                false,
+                false,
+                true,
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "StatusPage"
+                     ("_id", "version", "projectId", "name", "slug",
+                      "showAnnouncementsOnStatusPage", "showScheduledMaintenanceEventsOnStatusPage",
+                      "sendSubscriberNotifications", "isArchived")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, FALSE)"#,
+            )
+            .bind(pid)
+            .bind(project_id)
+            .bind(name)
+            .bind(slug)
+            .bind(show_ann)
+            .bind(show_sm)
+            .bind(send_notif)
+            .execute(&pool)
+            .await?;
+        }
+
+        sqlx::query(
+            r#"INSERT INTO "StatusPageAnnouncement"
+                 ("_id", "version", "projectId", "title", "description", "showAnnouncementAt",
+                  "subscriberNotificationStatus")
+               VALUES ($1, 1, $2, 'Upgrade', 'Details', $3, 'Success')"#,
+        )
+        .bind(ann_id)
+        .bind(project_id)
+        .bind(now)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AnnouncementStatusPage" ("announcementId", "statusPageId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(ann_id)
+        .bind(page_sending)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceState"
+                 ("_id", "version", "projectId", "name", "slug", "color", "isScheduledState", "order")
+               VALUES ($1, 1, $2, 'Scheduled', 'scheduled', '#3b82f6', TRUE, 1)"#,
+        )
+        .bind(sm_state_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        for (sm_id, title, slug, visible, publish_at) in [
+            (sm_live, "Live Maint", "live-maint", true, None),
+            (sm_hidden, "Hidden Maint", "hidden-maint", false, None),
+            (
+                sm_future,
+                "Future Maint",
+                "future-maint",
+                true,
+                Some(now + chrono::Duration::hours(6)),
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "ScheduledMaintenance"
+                     ("_id", "version", "projectId", "title", "slug",
+                      "currentScheduledMaintenanceStateId", "startsAt", "endsAt",
+                      "isVisibleOnStatusPage", "publishOnStatusPageAt")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
+            )
+            .bind(sm_id)
+            .bind(project_id)
+            .bind(title)
+            .bind(slug)
+            .bind(sm_state_id)
+            .bind(now)
+            .bind(now + chrono::Duration::hours(2))
+            .bind(visible)
+            .bind(publish_at)
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceStatusPage" ("scheduledMaintenanceId", "statusPageId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(sm_live)
+        .bind(page_sending)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenancePublicNote"
+                 ("_id", "version", "projectId", "scheduledMaintenanceId", "note", "isPublished")
+               VALUES ($1, 1, $2, $3, 'Initial note', TRUE)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(sm_live)
+        .execute(&pool)
+        .await?;
+
+        let resolver = Arc::new(InMemoryAuthResolver::default());
+        resolver.add_project(ProjectAuthState {
+            project_id: project_id.to_string(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Enterprise),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        resolver.set_user_tenant_permissions(
+            owner_id.to_string(),
+            project_id.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        resolver.set_user_tenant_permissions(
+            note_editor_id.to_string(),
+            project_id.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![
+                    UserPermission::allow("ReadProjectScheduledMaintenance"),
+                    UserPermission::allow("ReadScheduledMaintenancePublicNote"),
+                    UserPermission::allow("EditScheduledMaintenancePublicNote"),
+                ],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        resolver.set_user_tenant_permissions(
+            viewer_id.to_string(),
+            project_id.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ReadProjectScheduledMaintenance")],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        let sign = |uid: Uuid| -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+            let tok = resolver.sign_user_jwt(&UserSessionClaims {
+                user_id: uid.to_string(),
+                session_id: None,
+                is_master_admin: false,
+                exp: None,
+            })?;
+            Ok(format!("Bearer {tok}"))
+        };
+        let owner_auth = sign(owner_id)?;
+        let editor_auth = sign(note_editor_id)?;
+        let viewer_auth = sign(viewer_id)?;
+        let tenant = project_id.to_string();
+
+        let base_state = PlatformDomainState::in_memory();
+        let pg_store = PgPlatformStore::new(pool.clone(), &base_state.config);
+        let state = Arc::new(PlatformDomainState {
+            store: Arc::new(pg_store),
+            ..base_state
+        });
+        let app = build_router(
+            state,
+            PlatformAuth::new(Arc::clone(&resolver) as Arc<dyn AuthResolver>),
+        );
+
+        // 1. Announcement reach: create (empty, hidden, silent, sending, unknown page) + edit (originalNotificationStatus!)
+        let (st, j) = post_json(
+            &app,
+            "/api/status-page-announcement/reach",
+            &owner_auth,
+            &tenant,
+            json!({ "statusPageIds": [] }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(j["nothingSentReason"], json!("NoStatusPages"));
+
+        let (st, j) = post_json(
+            &app,
+            "/api/status-page-announcement/reach",
+            &owner_auth,
+            &tenant,
+            json!({ "statusPageIds": [page_hidden_kind] }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(j["nothingSentReason"], json!("NoStatusPages"));
+
+        let (st, j) = post_json(
+            &app,
+            "/api/status-page-announcement/reach",
+            &owner_auth,
+            &tenant,
+            json!({ "statusPageIds": [page_silent] }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(j["nothingSentReason"], json!("NotificationsOff"));
+
+        let (st, j) = post_json(
+            &app,
+            "/api/status-page-announcement/reach",
+            &owner_auth,
+            &tenant,
+            json!({ "statusPageIds": [page_sending, page_silent], "announcementId": ann_id }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(j["nothingSentReason"], Value::Null);
+        assert_eq!(j["originalNotificationStatus"], json!("Success"));
+
+        let (st, _) = post_json(
+            &app,
+            "/api/status-page-announcement/reach",
+            &owner_auth,
+            &tenant,
+            json!({ "statusPageIds": [Uuid::new_v4()] }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Editing non-existent announcement returns 400/404 for non-root caller
+        let (st, _) = post_json(
+            &app,
+            "/api/status-page-announcement/reach",
+            &owner_auth,
+            &tenant,
+            json!({ "statusPageIds": [page_sending], "announcementId": Uuid::new_v4() }),
+        )
+        .await?;
+        assert!(st.is_client_error());
+
+        // 2. Maintenance event & maintenance template reach
+        let (st, j) = post_json(
+            &app,
+            "/api/scheduled-maintenance/reach",
+            &owner_auth,
+            &tenant,
+            json!({ "statusPageIds": [page_sending], "scheduledMaintenanceId": sm_live }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(j["nothingSentReason"], Value::Null);
+
+        let (st, j) = post_json(
+            &app,
+            "/api/scheduled-maintenance-template/reach",
+            &owner_auth,
+            &tenant,
+            json!({ "statusPageIds": [page_silent] }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(j["nothingSentReason"], json!("NotificationsOff"));
+
+        // 3. Maintenance public-note-reach: missing eventId, missing event 404, hidden, future, live (owner + edit-only user!), viewer forbidden 403!
+        let (st, _) = post_json(
+            &app,
+            "/api/scheduled-maintenance/public-note-reach",
+            &owner_auth,
+            &tenant,
+            json!({}),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _) = post_json(
+            &app,
+            "/api/scheduled-maintenance/public-note-reach",
+            &owner_auth,
+            &tenant,
+            json!({ "eventId": Uuid::new_v4() }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+        let (st, j) = post_json(
+            &app,
+            "/api/scheduled-maintenance/public-note-reach",
+            &owner_auth,
+            &tenant,
+            json!({ "eventId": sm_hidden }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(j["nothingSentReason"], json!("HiddenFromStatusPages"));
+        let (st, j) = post_json(
+            &app,
+            "/api/scheduled-maintenance/public-note-reach",
+            &owner_auth,
+            &tenant,
+            json!({ "eventId": sm_future }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(j["nothingSentReason"], json!("NotPublishedYet"));
+        let (st, j) = post_json(
+            &app,
+            "/api/scheduled-maintenance/public-note-reach",
+            &owner_auth,
+            &tenant,
+            json!({ "eventId": sm_live }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(j["nothingSentReason"], Value::Null);
+        // Edit-only user (cannot create notes, CAN update existing note on sm_live -> exercises fallback loop in assert_may_write_notes!)
+        let (st, j) = post_json(
+            &app,
+            "/api/scheduled-maintenance/public-note-reach",
+            &editor_auth,
+            &tenant,
+            json!({ "eventId": sm_live }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{j}");
+        assert_eq!(j["nothingSentReason"], Value::Null);
+        // Read-only viewer cannot post or edit notes -> 403/422 refusal!
+        let (st, _) = post_json(
+            &app,
+            "/api/scheduled-maintenance/public-note-reach",
+            &viewer_auth,
+            &tenant,
+            json!({ "eventId": sm_live }),
+        )
+        .await?;
+        assert!(
+            st == StatusCode::FORBIDDEN || st == StatusCode::UNPROCESSABLE_ENTITY,
+            "got {st}"
+        );
         Ok(())
     }
 }

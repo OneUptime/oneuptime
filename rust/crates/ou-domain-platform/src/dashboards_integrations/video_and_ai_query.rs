@@ -229,3 +229,179 @@ pub(super) const TEAMS_CONNECT_REFUSED: &str =
 /// `MatrixAPI`'s `CONNECT_PERMISSION_MESSAGE`.
 pub(super) const MATRIX_CONNECT_REFUSED: &str =
     "You do not have permission to connect this project to Matrix. Ask a Project Admin to connect it.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{CallerPrincipal, CredentialKind, ImportQueryConverter};
+    use async_trait::async_trait;
+    use axum::http::StatusCode;
+    use ou_db_pg::{DbError, InteractionProps, UserType};
+    use serde_json::json;
+    use std::collections::HashSet;
+
+    #[derive(Debug)]
+    struct MockQueryConverter {
+        fail: bool,
+    }
+
+    #[async_trait]
+    impl ImportQueryConverter for MockQueryConverter {
+        async fn convert_query(
+            &self,
+            project_id: &str,
+            _user_id: Option<&str>,
+            body: &Value,
+        ) -> Result<Value, DbError> {
+            if self.fail {
+                return Err(DbError::BadData("Cannot convert query.".to_string()));
+            }
+            Ok(json!({
+                "projectId": project_id,
+                "promQL": "up",
+                "input": body,
+            }))
+        }
+    }
+
+    fn member_headers_with_dashboard_create(project_id: Uuid, user_id: Uuid) -> RequestHeaders {
+        let mut props = InteractionProps {
+            user_id: Some(user_id.to_string()),
+            tenant_id: Some(project_id.to_string()),
+            user_type: UserType::User,
+            is_master_admin: true,
+            ..Default::default()
+        };
+        props.user_tenant_access_permission.insert(
+            project_id.to_string().to_ascii_lowercase(),
+            ou_db_pg::UserTenantAccessPermission {
+                permissions: vec![ou_db_pg::UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        let principal = CallerPrincipal {
+            kind: CredentialKind::HumanSession,
+            user_id: Some(user_id.to_string()),
+            user_name: None,
+            project_id: Some(project_id.to_string()),
+            permissions: HashSet::new(),
+            project_wide_permissions: HashSet::new(),
+            blocked_permissions: HashSet::new(),
+            label_blocked_permissions: HashSet::new(),
+            is_project_member: true,
+            is_master_admin: true,
+            is_read_only: false,
+        };
+        let mut hdrs = HeaderMap::new();
+        if let Ok(v) = axum::http::HeaderValue::from_str(&project_id.to_string()) {
+            hdrs.insert("tenantid", v);
+        }
+        RequestHeaders::for_test(hdrs, Some(principal), props)
+    }
+
+    #[test]
+    fn validate_video_provider_accepts_known_and_rejects_unknown() {
+        assert_eq!(validate_video_provider("zoom").ok(), Some("zoom"));
+        assert_eq!(
+            validate_video_provider("google-meet").ok(),
+            Some("google-meet")
+        );
+        assert_eq!(
+            validate_video_provider("microsoft-teams").ok(),
+            Some("microsoft-teams")
+        );
+        assert!(validate_video_provider("webex").is_err());
+    }
+
+    #[tokio::test]
+    async fn non_live_video_call_oauth_routes_and_ai_query_converter_work() {
+        let state = Arc::new(PlatformDomainState::in_memory());
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let mk_headers = || member_headers_with_dashboard_create(project_id, user_id);
+
+        // 1. authorize_url (non-live in-memory provider)
+        let auth_res = video_call_oauth_authorize_url(
+            State(Arc::clone(&state)),
+            mk_headers(),
+            Path("zoom".to_string()),
+            Query(HashMap::new()),
+        )
+        .await;
+        assert!(auth_res.is_ok(), "authorize_url failed: {auth_res:?}");
+        if let Ok(resp) = auth_res {
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
+        let bad_provider = video_call_oauth_authorize_url(
+            State(Arc::clone(&state)),
+            mk_headers(),
+            Path("unknown".to_string()),
+            Query(HashMap::new()),
+        )
+        .await;
+        assert!(bad_provider.is_err());
+
+        // 2. oauth_callback (non-live in-memory provider)
+        let mut cb_query = HashMap::new();
+        cb_query.insert("code".to_string(), "abc123".to_string());
+        cb_query.insert("state".to_string(), "st-1".to_string());
+        let cb_res = video_call_oauth_callback(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Path("google-meet".to_string()),
+            Query(cb_query),
+        )
+        .await;
+        assert!(cb_res.is_ok(), "callback failed: {cb_res:?}");
+        if let Ok(resp) = cb_res {
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
+
+        // 3. zoom_events (invalid JSON vs valid JSON)
+        let bad_ev = video_call_zoom_events(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Bytes::from_static(b"{not-json"),
+        )
+        .await;
+        assert!(bad_ev.is_err());
+
+        let ok_ev = video_call_zoom_events(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Bytes::from_static(
+                br#"{"event":"endpoint.url_validation","payload":{"plainToken":"tok"}}"#,
+            ),
+        )
+        .await;
+        assert!(ok_ev.is_ok(), "zoom_events failed: {ok_ev:?}");
+
+        // 4. convert_query_with_ai: unsigned refused -> 401; no converter -> 503; ok converter -> 200; err converter -> 400
+        let req_body = Bytes::from_static(br#"{"language":"datadog","query":"avg:cpu{*}"}"#);
+        let unsigned_resp = convert_query_with_ai(
+            State(Arc::clone(&state)),
+            RequestHeaders::anonymous(HeaderMap::new()),
+            req_body.clone(),
+        )
+        .await;
+        assert_eq!(unsigned_resp.status(), StatusCode::UNAUTHORIZED);
+
+        let unavail_resp =
+            convert_query_with_ai(State(Arc::clone(&state)), mk_headers(), req_body.clone()).await;
+        assert_eq!(unavail_resp.status(), StatusCode::BAD_REQUEST);
+
+        let state_ok = Arc::new(
+            PlatformDomainState::in_memory()
+                .with_import_query_converter(Arc::new(MockQueryConverter { fail: false })),
+        );
+        let ok_resp = convert_query_with_ai(State(state_ok), mk_headers(), req_body.clone()).await;
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+
+        let state_err = Arc::new(
+            PlatformDomainState::in_memory()
+                .with_import_query_converter(Arc::new(MockQueryConverter { fail: true })),
+        );
+        let err_resp = convert_query_with_ai(State(state_err), mk_headers(), req_body).await;
+        assert_eq!(err_resp.status(), StatusCode::BAD_REQUEST);
+    }
+}

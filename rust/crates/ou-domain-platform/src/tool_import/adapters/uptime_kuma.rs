@@ -1571,4 +1571,32 @@ mod tests {
         assert_eq!(halved.chars().count(), 100);
         assert_eq!(halved.encode_utf16().count(), 199);
     }
+
+    #[test]
+    fn all_unsupported_kuma_types_return_human_readable_names() {
+        for (raw, expected) in [
+            ("docker", "Docker"),
+            ("real-browser", "real browser"),
+            ("steam", "Steam game server"),
+            ("gamedig", "game server"),
+            ("mqtt", "MQTT"),
+            ("kafka-producer", "Kafka producer"),
+            ("sqlserver", "SQL Server"),
+            ("postgres", "PostgreSQL"),
+            ("mysql", "MySQL"),
+            ("mongodb", "MongoDB"),
+            ("radius", "RADIUS"),
+            ("redis", "Redis"),
+            ("grpc-keyword", "gRPC"),
+            ("tailscale-ping", "Tailscale ping"),
+            ("rabbitmq", "RabbitMQ"),
+            ("snmp", "SNMP"),
+            ("smtp", "SMTP"),
+            ("system-service", "system service"),
+            ("pm2", "PM2"),
+        ] {
+            assert_eq!(unsupported_type_name(raw), Some(expected));
+        }
+        assert_eq!(unsupported_type_name("http"), None);
+    }
 }

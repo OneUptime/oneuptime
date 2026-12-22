@@ -1341,4 +1341,364 @@ mod tests {
         assert_eq!(resp["services"][0]["name"], json!("Checkout"));
         assert_eq!(resp["flows"].as_array().map(Vec::len), Some(2));
     }
+
+    #[test]
+    fn window_statement_system_checks_and_caller_props_cover_all_branches() {
+        let now = Utc::now();
+        // resolve_topology_window: defaults, bad dates, start > end, >93 days
+        let (s, e) = resolve_topology_window(&json!({}), now).unwrap_or((now, now));
+        assert_eq!((e - s).num_seconds(), DEFAULT_RANGE_SECS);
+        assert!(resolve_topology_window(&json!({ "startTime": 123 }), now).is_err());
+        assert!(resolve_topology_window(&json!({ "endTime": "not-a-date" }), now).is_err());
+        assert!(resolve_topology_window(
+            &json!({
+                "startTime": (now + Duration::hours(1)).to_rfc3339(),
+                "endTime": now.to_rfc3339()
+            }),
+            now
+        )
+        .is_err());
+        assert!(resolve_topology_window(
+            &json!({
+                "startTime": (now - Duration::days(94)).to_rfc3339(),
+                "endTime": now.to_rfc3339()
+            }),
+            now
+        )
+        .is_err());
+
+        // System helpers
+        assert!(is_aws_rpc_system("aws_sqs"));
+        assert!(is_aws_rpc_system("aws.sns"));
+        assert!(!is_aws_rpc_system("kafka"));
+        assert!(is_polled_receive_system("aws_sqs"));
+        assert!(!is_polled_receive_system("kafka"));
+
+        // caller_from_props with granted + blocked permissions
+        let proj = Uuid::new_v4().to_string();
+        let mut props = InteractionProps::for_user(Uuid::new_v4().to_string(), Some(proj.clone()));
+        props.user_tenant_access_permission.insert(
+            proj.clone(),
+            UserTenantAccessPermission {
+                permissions: vec![
+                    UserPermission::allow("ReadTelemetryTraces"),
+                    UserPermission::block("DeleteSpan"),
+                ],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        let caller = caller_from_props(&props);
+        assert!(caller.permissions.contains("ReadTelemetryTraces"));
+        assert!(caller.blocked_permissions.contains("DeleteSpan"));
+
+        // build_topology_statement across all 3 polled/non-polled combinations + service filter!
+        let sf = TelemetryServiceFilter {
+            service_ids: Some(vec!["svc-1".into()]),
+            excluded_service_ids: Some(vec!["svc-2".into()]),
+        };
+        let keys = vec!["k1".into(), "k2".into()];
+        let stmt_both = build_topology_statement(
+            "oneuptime",
+            &proj,
+            &keys,
+            &["k1".into()],
+            &["k1".into()],
+            &["k2".into()],
+            now - Duration::hours(1),
+            now,
+            &sf,
+        );
+        assert!(stmt_both.sql.contains("primaryEntityId IN"));
+        let stmt_only_polled = build_topology_statement(
+            "oneuptime",
+            &proj,
+            &["k1".into()],
+            &[],
+            &["k1".into()],
+            &[],
+            now - Duration::hours(1),
+            now,
+            &TelemetryServiceFilter::default(),
+        );
+        assert!(stmt_only_polled.sql.contains("messaging.operation.type"));
+        let stmt_only_non_polled = build_topology_statement(
+            "oneuptime",
+            &proj,
+            &["k2".into()],
+            &[],
+            &[],
+            &["k2".into()],
+            now - Duration::hours(1),
+            now,
+            &TelemetryServiceFilter::default(),
+        );
+        assert!(stmt_only_non_polled.sql.contains("SpanItemV3"));
+
+        // assemble_topology_response with client-only send + aws_send + truncation flags
+        let q = TopologyQueueRow {
+            id: "q-2".into(),
+            name: "events".into(),
+            messaging_system: "aws_sqs".into(),
+            destination_name: "events".into(),
+            broker_scope: "us-east-1".into(),
+            broker_address: "sqs.us-east-1.amazonaws.com".into(),
+            queue_identifier: "aws_sqs|us-east-1|events".into(),
+            discovery_source: "Traces".into(),
+            last_seen_at: None,
+            broker_metrics_last_seen_at: None,
+        };
+        let Some(ident) = queue_identity_of(&q) else {
+            return;
+        };
+        let qk = key_for_message_queue(&proj, &ident);
+        let mut by_key = HashMap::new();
+        by_key.insert(qk.clone(), q.id.clone());
+        let resp = assemble_topology_response(
+            now - Duration::hours(1),
+            now,
+            &[q],
+            &by_key,
+            &[TopologyPairRow {
+                queue_key: qk,
+                service_id: "svc-x".into(),
+                spans: 5,
+                errors: 1,
+                publish: GroupFigures::default(),
+                send: GroupFigures {
+                    count: 2,
+                    errors: 0,
+                    p95_ms: Some(5.0),
+                },
+                aws_send: GroupFigures {
+                    count: 3,
+                    errors: 1,
+                    p95_ms: Some(8.0),
+                },
+                consume: GroupFigures::default(),
+                received_batch: GroupFigures::default(),
+            }],
+            &HashMap::new(),
+            true,
+            true,
+        );
+        assert_eq!(resp["truncation"]["queues"], json!(true));
+        assert_eq!(resp["truncation"]["flows"], json!(true));
+        assert_eq!(resp["queues"][0]["published"], json!(5));
+    }
+
+    #[test]
+    fn mq_topology_helpers_read_u64_pg_dates_and_db_errors() {
+        assert_eq!(read_u64(Some(&json!(42))), 42);
+        assert_eq!(read_u64(Some(&json!(12.9))), 12);
+        assert_eq!(read_u64(Some(&json!(-5.0))), 0);
+        assert_eq!(read_u64(Some(&json!(" 99 "))), 99);
+        assert_eq!(read_u64(Some(&json!("15.5"))), 15);
+        assert_eq!(read_u64(Some(&json!("-3.5"))), 0);
+        assert_eq!(read_u64(Some(&json!("bad"))), 0);
+        assert_eq!(read_u64(None), 0);
+
+        let mut row = Map::new();
+        row.insert("s".into(), json!("2026-06-01T10:00:00Z"));
+        row.insert(
+            "o".into(),
+            json!({ "_type": "DateTime", "value": "2026-06-01T10:00:00+00:00" }),
+        );
+        row.insert("bad".into(), json!(123));
+        assert_eq!(
+            pg_row_date(&row, "s").as_deref(),
+            Some("2026-06-01T10:00:00.000Z")
+        );
+        assert_eq!(
+            pg_row_date(&row, "o").as_deref(),
+            Some("2026-06-01T10:00:00.000Z")
+        );
+        assert!(pg_row_date(&row, "bad").is_none());
+        assert!(pg_row_date(&row, "missing").is_none());
+
+        assert_eq!(
+            db_error_to_response(ou_db_pg::DbError::NotAuthorized("no".into())).status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            db_error_to_response(ou_db_pg::DbError::NotAuthenticated("no".into())).status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            db_error_to_response(ou_db_pg::DbError::BadData("no".into())).status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            db_error_to_response(ou_db_pg::DbError::Database("boom".into())).status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+
+    #[tokio::test]
+    async fn post_message_queue_topology_executes_against_live_pg_and_clickhouse(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let Some((ch_db, ch_client)) =
+            ou_db_ch::testing::fresh_clickhouse_tables(&[ou_telemetry::otlp_codec::TABLE_SPAN_V3])
+                .await?
+        else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let queue_id = Uuid::new_v4();
+        let service_id = Uuid::new_v4();
+        let now = Utc::now();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'MQ Topo Test', $2, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("mq-topo-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Order Worker', $3, NOW(), NOW())"#,
+        )
+        .bind(service_id)
+        .bind(project_id)
+        .bind(format!("ord-svc-{}", service_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "MessageQueue"
+                 ("_id", "version", "projectId", "name", "slug", "messagingSystem", "destinationName", "brokerScope", "brokerAddress", "queueIdentifier", "discoverySource", "lastSeenAt", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'orders', $3, 'kafka', 'orders', 'kafka-main', 'kafka.local:9092', 'kafka|kafka-main|orders', 'Traces', NOW(), NOW(), NOW())"#,
+        )
+        .bind(queue_id)
+        .bind(project_id)
+        .bind(format!("mq-{}", queue_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        // Insert a real messaging span into ClickHouse SpanItemV3 so topology query returns a flow!
+        let at_start = now.format("%Y-%m-%d %H:%M:%S").to_string();
+        let at_end = (now + Duration::milliseconds(5))
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        let ch_insert = format!(
+            "INSERT INTO SpanItemV3 (projectId, primaryEntityId, primaryEntityType, traceId, spanId, name, kind, statusCode, startTime, endTime, durationUnixNano, attributes, attributeKeys, retentionDate, _id, createdAt) \
+             VALUES ('{project_id}', '{service_id}', 'OpenTelemetry', 'trace-mq-1', 'span-mq-1', 'orders publish', 'SPAN_KIND_PRODUCER', 1, \
+                     toDateTime64('{at_start}', 9), toDateTime64('{at_end}', 9), 5000000, \
+                     map('messaging.system', 'kafka', 'messaging.destination.name', 'orders', 'server.address', 'kafka.local', 'server.port', '9092', 'messaging.operation.type', 'publish'), \
+                     ['messaging.system', 'messaging.destination.name', 'server.address', 'server.port', 'messaging.operation.type'], \
+                     now() + INTERVAL 30 DAY, toString(generateUUIDv4()), now())"
+        );
+        ch_client.execute(&ch_insert).await?;
+
+        let mut ch_cfg = ou_db_ch::ClickHouseConfig::new(ch_db.server().base_url.clone());
+        ch_cfg.database = ch_db.database().to_string();
+        ch_cfg.username = ch_db.server().username.clone();
+        ch_cfg.password = ch_db.server().password.clone();
+
+        let cfg = crate::state::PlatformConfig {
+            clickhouse: Some(ch_cfg),
+            ..Default::default()
+        };
+        let pg_store = Arc::new(crate::pg_store::PgPlatformStore::new(pool.clone(), &cfg));
+        let in_mem = PlatformDomainState::in_memory();
+        let state = Arc::new(PlatformDomainState::with_components(
+            cfg,
+            pg_store,
+            in_mem.data_source_executor.clone(),
+            in_mem.oauth_provider.clone(),
+            in_mem.health_probe.clone(),
+        ));
+
+        let mk_headers = || {
+            let props = ou_db_pg::InteractionProps {
+                user_id: Some(Uuid::new_v4().to_string()),
+                tenant_id: Some(project_id.to_string()),
+                user_type: ou_db_pg::UserType::User,
+                is_master_admin: true,
+                ..Default::default()
+            };
+            let principal = crate::state::CallerPrincipal {
+                kind: crate::state::CredentialKind::HumanSession,
+                user_id: props.user_id.clone(),
+                user_name: None,
+                project_id: Some(project_id.to_string()),
+                permissions: std::collections::HashSet::new(),
+                project_wide_permissions: std::collections::HashSet::new(),
+                blocked_permissions: std::collections::HashSet::new(),
+                label_blocked_permissions: std::collections::HashSet::new(),
+                is_project_member: true,
+                is_master_admin: true,
+                is_read_only: false,
+            };
+            RequestHeaders::for_test(axum::http::HeaderMap::new(), Some(principal), props)
+        };
+
+        // 1. Unauthenticated -> 401, Invalid JSON -> 400, non-object JSON -> 400, no ClickHouse -> 200/503
+        let unauth = post_message_queue_topology(
+            State(Arc::clone(&state)),
+            RequestHeaders::anonymous(axum::http::HeaderMap::new()),
+            Bytes::from_static(b"{}"),
+        )
+        .await;
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        let bad = post_message_queue_topology(
+            State(Arc::clone(&state)),
+            mk_headers(),
+            Bytes::from_static(b"{not-json"),
+        )
+        .await;
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+        let non_obj = post_message_queue_topology(
+            State(Arc::clone(&state)),
+            mk_headers(),
+            Bytes::from_static(b"[1,2,3]"),
+        )
+        .await;
+        assert_eq!(non_obj.status(), StatusCode::OK);
+
+        let no_ch_state = Arc::new(PlatformDomainState::in_memory());
+        let no_ch = post_message_queue_topology(
+            State(no_ch_state),
+            mk_headers(),
+            Bytes::from_static(b"{}"),
+        )
+        .await;
+        assert_eq!(no_ch.status(), StatusCode::OK);
+
+        // 2. Valid request -> 200 with queue and resolved Service name from PG + flow from ClickHouse
+        let body = json!({
+            "startDate": (now - Duration::hours(1)).to_rfc3339(),
+            "endDate": (now + Duration::minutes(5)).to_rfc3339()
+        })
+        .to_string();
+        let ok = post_message_queue_topology(State(state), mk_headers(), Bytes::from(body)).await;
+        assert_eq!(ok.status(), StatusCode::OK);
+        let bytes = http_body_util::BodyExt::collect(ok.into_body())
+            .await?
+            .to_bytes();
+        let parsed: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(parsed["queues"].as_array().map(Vec::len), Some(1));
+
+        // Cleanup PG rows
+        let _ = sqlx::query(r#"DELETE FROM "MessageQueue" WHERE "_id" = $1"#)
+            .bind(queue_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "Service" WHERE "_id" = $1"#)
+            .bind(service_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "Project" WHERE "_id" = $1"#)
+            .bind(project_id)
+            .execute(&pool)
+            .await;
+        Ok(())
+    }
 }

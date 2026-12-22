@@ -1912,3 +1912,317 @@ pub(super) async fn is_any_slo_monitor_under_ongoing_maintenance(
         )
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::slo_evaluator::measurement::FullPolicyTier;
+    use crate::slo_feed::slo_markdown_link;
+    use crate::slo_notifications::DeploymentGateTransition;
+    use crate::state::SloErrorBudgetPolicyTierRecord;
+    use ou_cache::LocalCacheBackend;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_markdown::FeedMarkdown;
+    use std::sync::Arc;
+
+    fn mk_tier(id: Uuid, name: &str, threshold: f64) -> FullPolicyTier {
+        FullPolicyTier {
+            id_uuid: id,
+            record: SloErrorBudgetPolicyTierRecord {
+                id: id.to_string(),
+                slo_id: Uuid::nil().to_string(),
+                project_id: Uuid::nil().to_string(),
+                name: name.to_string(),
+                threshold_percentage: threshold,
+                freezes_deployments: threshold <= 0.0,
+                what_we_do: "Pause risky changes.".to_string(),
+            },
+            is_enabled: true,
+            lifecycle: Lifecycle::default(),
+            should_create_alert: false,
+            should_create_incident: false,
+            auto_resolve_alert: true,
+            auto_resolve_incident: true,
+            outputs: SourceOutputs::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn post_policy_change_record_resolved_and_ongoing_maintenance_check_work_in_live_pg(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let deps = ExecutorDeps::new(pool.clone(), service, Arc::new(LocalCacheBackend::new(32)));
+
+        let project_id = Uuid::new_v4();
+        let slo_id = Uuid::new_v4();
+        let mon_status_id = Uuid::new_v4();
+        let monitor_id = Uuid::new_v4();
+        let maint_state_id = Uuid::new_v4();
+        let maint_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'SLO Eval Rec', $2, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("slo-rec-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "ServiceLevelObjective"
+                 ("_id", "version", "projectId", "name", "slug", "targetPercentage", "windowDays", "windowType", "sliType", "sloStatus", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Orders SLO', $3, 99.9, 30, 'Rolling', 'Monitor Uptime', 'Healthy', NOW(), NOW())"#,
+        )
+        .bind(slo_id)
+        .bind(project_id)
+        .bind(format!("orders-slo-{}", slo_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        let dash = DashboardUrl::new(true, "oneuptime.test");
+        let link = slo_markdown_link(&dash, project_id, slo_id, "Orders SLO");
+        let warn_tier = mk_tier(Uuid::new_v4(), "Warn", 50.0);
+        let freeze_tier = mk_tier(Uuid::new_v4(), "Freeze", 0.0);
+        let now = Utc::now();
+
+        // 1. Escalation with tier change + gate freeze
+        post_policy_change(
+            &deps,
+            project_id,
+            slo_id,
+            &link,
+            &PolicyChange {
+                tier_changed: true,
+                previous_tier_name: Some("Warn"),
+                previous_tier: Some(&warn_tier),
+                new_tier: Some(&freeze_tier),
+                gate_transition: Some(DeploymentGateTransition::Frozen),
+                deployments_allowed: false,
+                budget_remaining_pct: -2.0,
+                budget_remaining_seconds: -60.0,
+                request_budget: None,
+            },
+            now,
+        )
+        .await;
+
+        // 2. Gate-only transition (tier unchanged, deployments allowed again)
+        post_policy_change(
+            &deps,
+            project_id,
+            slo_id,
+            &link,
+            &PolicyChange {
+                tier_changed: false,
+                previous_tier_name: Some("Freeze"),
+                previous_tier: Some(&freeze_tier),
+                new_tier: Some(&freeze_tier),
+                gate_transition: Some(DeploymentGateTransition::Allowed),
+                deployments_allowed: true,
+                budget_remaining_pct: 10.0,
+                budget_remaining_seconds: 300.0,
+                request_budget: None,
+            },
+            now,
+        )
+        .await;
+
+        // 3. No-op (neither tier nor gate changed)
+        post_policy_change(
+            &deps,
+            project_id,
+            slo_id,
+            &link,
+            &PolicyChange {
+                tier_changed: false,
+                previous_tier_name: None,
+                previous_tier: None,
+                new_tier: None,
+                gate_transition: None,
+                deployments_allowed: true,
+                budget_remaining_pct: 90.0,
+                budget_remaining_seconds: 1000.0,
+                request_budget: None,
+            },
+            now,
+        )
+        .await;
+
+        // 4. post_record_resolved (alert + incident, by_hand true + false)
+        let ctx = RecordContext {
+            deps: &deps,
+            project_id,
+            slo_id,
+            measures_monitors: false,
+            slo_name: "Orders SLO",
+            dashboard_url: &dash,
+            template: SloTemplateContext {
+                slo_id: slo_id.to_string(),
+                slo_name: "Orders SLO",
+                slo_link: "https://oneuptime.test/slo".to_string(),
+                slo_status: "Healthy",
+                target_percentage: 99.9,
+                current_sli_percentage: 99.95,
+                error_budget_remaining_percentage: 80.0,
+                error_budget_remaining_seconds: 1800.0,
+                request_budget: None,
+                is_calendar_month: false,
+                window_days: Some(30),
+                timezone: Some("UTC"),
+                policy_tier: None,
+            },
+            now,
+        };
+        let src = RecordSource {
+            kind: SourceKind::BurnRateRule,
+            table: "ServiceLevelObjectiveBurnRateRule",
+            id: Uuid::new_v4(),
+            name: "Fast Burn",
+            fingerprint: "fp-1".into(),
+            noun: "burn rate rule",
+            feed_noun: "Burn rate rule",
+            short_noun: "rule",
+            resolved_by_hand_follow_up: "It can raise again.",
+            alert_raised: "BurnRateAlertRaised",
+            alert_resolved: "BurnRateAlertResolved",
+            incident_declared: "BurnRateIncidentDeclared",
+            incident_resolved: "BurnRateIncidentResolved",
+            should_create_alert: true,
+            should_create_incident: true,
+            auto_resolve_alert: true,
+            auto_resolve_incident: true,
+            refire_suppression_minutes: 0,
+            lifecycle: Lifecycle::default(),
+            outputs: &SourceOutputs::default(),
+        };
+        let reason = FeedMarkdown::template(&["Recovered"], &[]);
+        post_record_resolved(&ctx, &src, SloOutput::Alert, true, &reason).await;
+        post_record_resolved(&ctx, &src, SloOutput::Incident, false, &reason).await;
+
+        let feed_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "ServiceLevelObjectiveFeed" WHERE "serviceLevelObjectiveId" = $1"#,
+        )
+        .bind(slo_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(feed_count, 4);
+
+        // 5. is_any_slo_monitor_under_ongoing_maintenance: false for non-monitor SLI, true when ongoing maintenance attached
+        assert!(!is_any_slo_monitor_under_ongoing_maintenance(&ctx).await?);
+
+        let mut mon_ctx = ctx;
+        mon_ctx.measures_monitors = true;
+        assert!(!is_any_slo_monitor_under_ongoing_maintenance(&mon_ctx).await?);
+
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Op', $3, '#00ff00', 1, true, NOW(), NOW())"#,
+        )
+        .bind(mon_status_id)
+        .bind(project_id)
+        .bind(format!("op-{}", mon_status_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Ord Mon', $3, 'Website', $4, NOW(), NOW())"#,
+        )
+        .bind(monitor_id)
+        .bind(project_id)
+        .bind(format!("om-{}", monitor_id.simple()))
+        .bind(mon_status_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ServiceLevelObjectiveMonitor" ("serviceLevelObjectiveId", "monitorId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(slo_id)
+        .bind(monitor_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceState"
+                 ("_id", "version", "projectId", "name", "slug", "color", "order", "isOngoingState", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Ongoing', $3, '#ffaa00', 2, true, NOW(), NOW())"#,
+        )
+        .bind(maint_state_id)
+        .bind(project_id)
+        .bind(format!("ongoing-{}", maint_state_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenance"
+                 ("_id", "version", "projectId", "title", "slug", "currentScheduledMaintenanceStateId", "startsAt", "endsAt", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'DB Upgrade', $3, $4, NOW() - INTERVAL '10 minutes', NOW() + INTERVAL '1 hour', NOW(), NOW())"#,
+        )
+        .bind(maint_id)
+        .bind(project_id)
+        .bind(format!("maint-{}", maint_id.simple()))
+        .bind(maint_state_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceMonitor" ("scheduledMaintenanceId", "monitorId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(maint_id)
+        .bind(monitor_id)
+        .execute(&pool)
+        .await?;
+
+        assert!(is_any_slo_monitor_under_ongoing_maintenance(&mon_ctx).await?);
+
+        // Cleanup
+        let _ = sqlx::query(
+            r#"DELETE FROM "ScheduledMaintenanceMonitor" WHERE "scheduledMaintenanceId" = $1"#,
+        )
+        .bind(maint_id)
+        .execute(&pool)
+        .await;
+        let _ = sqlx::query(r#"DELETE FROM "ScheduledMaintenance" WHERE "_id" = $1"#)
+            .bind(maint_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "ScheduledMaintenanceState" WHERE "_id" = $1"#)
+            .bind(maint_state_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(
+            r#"DELETE FROM "ServiceLevelObjectiveMonitor" WHERE "serviceLevelObjectiveId" = $1"#,
+        )
+        .bind(slo_id)
+        .execute(&pool)
+        .await;
+        let _ = sqlx::query(r#"DELETE FROM "Monitor" WHERE "_id" = $1"#)
+            .bind(monitor_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "MonitorStatus" WHERE "_id" = $1"#)
+            .bind(mon_status_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(
+            r#"DELETE FROM "ServiceLevelObjectiveFeed" WHERE "serviceLevelObjectiveId" = $1"#,
+        )
+        .bind(slo_id)
+        .execute(&pool)
+        .await;
+        let _ = sqlx::query(r#"DELETE FROM "ServiceLevelObjective" WHERE "_id" = $1"#)
+            .bind(slo_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "Project" WHERE "_id" = $1"#)
+            .bind(project_id)
+            .execute(&pool)
+            .await;
+        Ok(())
+    }
+}

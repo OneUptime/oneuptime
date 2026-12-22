@@ -850,3 +850,340 @@ async fn seed_status_page_maintenances_and_announcements(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{
+        CalendarFeedKind, PlatformConfig, PlatformStore, StatusPageRecord,
+        StatusPageSubscriberRecord,
+    };
+    use crate::topology::{
+        TopologyCollectionRequest, TopologyCollectionSearchRequest, TopologyConnectionSection,
+        TopologyConnectionsPage, TopologyEntityAllTimeConnectionsRequest,
+        TopologyEntityConnectionsRequest, TopologyEntityRequest, TopologyEntityTarget,
+    };
+    use chrono::Utc;
+    use serde_json::json;
+
+    async fn exercise_twin_store_delegators(store: &TwinStore, project_id: &str, page_id: &str) {
+        let now = Utc::now();
+        let _ = store.pg_pool();
+        let _ = store.clickhouse_client();
+        let _ = store.get_slo(project_id, &Uuid::new_v4().to_string()).await;
+        let _ = store.list_slos(project_id).await;
+        let _ = store
+            .list_burn_rate_rules(&Uuid::new_v4().to_string())
+            .await;
+        let _ = store.add_burn_rate_rules(Vec::new()).await;
+        let _ = store.list_policy_tiers(&Uuid::new_v4().to_string()).await;
+        let _ = store.add_policy_tiers(Vec::new()).await;
+        let _ = store.find_status_page(page_id).await;
+        let _ = store.status_page_content(page_id).await;
+        let _ = store.find_status_page_domains(page_id).await;
+        let _ = store
+            .has_verified_status_page_custom_domain(page_id, "status.example.test")
+            .await;
+        let _ = store
+            .get_status_page_master_page(page_id, true, false)
+            .await;
+        let _ = store.find_acme_challenge("tok").await;
+        let _ = store.find_status_page_badge(page_id).await;
+        let _ = store.get_subscriber(&Uuid::new_v4().to_string()).await;
+        let _ = store.list_subscribers(page_id).await;
+        let _ = store
+            .upsert_subscriber(StatusPageSubscriberRecord {
+                id: Uuid::new_v4().to_string(),
+                status_page_id: page_id.to_string(),
+                project_id: project_id.to_string(),
+                subscriber_email: Some("twin@example.test".into()),
+                unsubscribe_token: "a".repeat(64),
+                is_confirmed: true,
+                is_unsubscribed: false,
+                subscribed_resource_ids: Vec::new(),
+            })
+            .await;
+        let _ = store.get_subscriber_full(&Uuid::new_v4().to_string()).await;
+        let _ = store.list_subscribers_full(page_id).await;
+        let _ = store
+            .soft_delete_subscriber(&Uuid::new_v4().to_string())
+            .await;
+        let _ = store.get_status_page_subscriber_policy(page_id).await;
+        let _ = store
+            .atomic_unsubscribe_subscriber(page_id, &Uuid::new_v4().to_string(), now)
+            .await;
+        let _ = store.validate_status_page_resource_ids(page_id, &[]).await;
+        let _ = store
+            .get_scheduled_maintenance(project_id, &Uuid::new_v4().to_string())
+            .await;
+        let _ = store.list_scheduled_maintenances(project_id).await;
+        let _ = store.find_dashboard(&Uuid::new_v4().to_string()).await;
+        let _ = store.find_dashboard("dash.example.test").await;
+        let _ = store.get_form(&Uuid::new_v4().to_string()).await;
+        let _ = store.find_form_by_share_key("missing-sk").await;
+        let _ = store
+            .get_data_source(project_id, &Uuid::new_v4().to_string())
+            .await;
+        let _ = store.find_short_link("abc12345").await;
+        let _ = store.delete_short_link("abc12345").await;
+        let _ = store.read_project_name(project_id).await;
+        let _ = store
+            .read_team_maintenance_calendar(project_id, now, now)
+            .await;
+        let _ = store
+            .find_calendar_feed_by_token_hash(CalendarFeedKind::OnCallProject, "deadbeef")
+            .await;
+        let _ = store
+            .list_member_project_ids(&Uuid::new_v4().to_string())
+            .await;
+        let _ = store
+            .list_user_shift_schedules(&Uuid::new_v4().to_string(), &[], now, now)
+            .await;
+        let _ = store
+            .materialize_calendar_schedules(project_id, &[], now, now, now)
+            .await;
+        let _ = store.topology_service_map(project_id, now, now).await;
+        let _ = store.topology_infrastructure(project_id, now, now).await;
+        let _ = store
+            .topology_collection_page(
+                project_id,
+                &TopologyCollectionRequest {
+                    range_start: now,
+                    entity_type: "s3.bucket".into(),
+                    include_inactive: true,
+                    name_terms: Vec::new(),
+                    cursor: None,
+                    limit: 5,
+                },
+                now,
+            )
+            .await;
+        let _ = store
+            .topology_collection_search(
+                project_id,
+                &TopologyCollectionSearchRequest {
+                    range_start: now,
+                    include_inactive: true,
+                    types: Vec::new(),
+                },
+                now,
+            )
+            .await;
+        let target = TopologyEntityTarget {
+            entity_key: "svc:a".into(),
+            entity_type: None,
+        };
+        let page = TopologyConnectionsPage {
+            section: TopologyConnectionSection::Calls,
+            offset: 0,
+            limit: 5,
+        };
+        let _ = store
+            .topology_entity(
+                project_id,
+                &TopologyEntityRequest {
+                    range_start: now,
+                    target: target.clone(),
+                },
+                now,
+            )
+            .await;
+        let _ = store
+            .topology_entity_connections(
+                project_id,
+                &TopologyEntityConnectionsRequest {
+                    range_start: now,
+                    target: target.clone(),
+                    page,
+                },
+                now,
+            )
+            .await;
+        let _ = store
+            .topology_entity_all_time(project_id, &target, now)
+            .await;
+        let _ = store
+            .topology_entity_all_time_connections(
+                project_id,
+                &TopologyEntityAllTimeConnectionsRequest { target, page },
+                now,
+            )
+            .await;
+        let _ = store
+            .get_security_case(project_id, &Uuid::new_v4().to_string())
+            .await;
+        let _ = store
+            .get_playbook_run(project_id, &Uuid::new_v4().to_string())
+            .await;
+        let _ = store
+            .get_follow_up("Incident", &Uuid::new_v4().to_string())
+            .await;
+        let _ = store
+            .find_active_form_private_user_session(
+                &Uuid::new_v4().to_string(),
+                &Uuid::new_v4().to_string(),
+                &Uuid::new_v4().to_string(),
+                false,
+                now,
+            )
+            .await;
+        let _ = store
+            .get_form_security_settings(&Uuid::new_v4().to_string())
+            .await;
+        let _ = store
+            .get_subscriber_message_template(page_id, "Incident", "Email")
+            .await;
+        let _ = store
+            .find_status_page_notice_recipients(page_id, None)
+            .await;
+        let _ = store
+            .find_user_name_or_email(&Uuid::new_v4().to_string())
+            .await;
+        let _ = store.find_status_page_name(page_id).await;
+        let _ = store
+            .signed_in_status_page_reader(
+                page_id,
+                &Uuid::new_v4().to_string(),
+                &Uuid::new_v4().to_string(),
+            )
+            .await;
+    }
+
+    #[tokio::test]
+    async fn twin_store_seed_form_and_status_page_incidents_and_episodes_work_on_postgres(
+    ) -> TwinResult {
+        // Also exercise in-memory branch of TwinStore delegators!
+        crate::testing::in_memory(async {
+            let cfg = PlatformConfig::default();
+            let store = crate::testing::store(&cfg);
+            let pid = Uuid::new_v4().to_string();
+            let sp = Uuid::new_v4().to_string();
+            store
+                .seed_status_page(StatusPageRecord {
+                    id: sp.clone(),
+                    project_id: pid.clone(),
+                    name: "Mem Status".into(),
+                    is_public: true,
+                    ..StatusPageRecord::default()
+                })
+                .await?;
+            store
+                .seed_form(FormRecord {
+                    id: Uuid::new_v4().to_string(),
+                    project_id: pid.clone(),
+                    share_key: "mem-sk".into(),
+                    title: "Mem Form".into(),
+                    ..FormRecord::default()
+                })
+                .await?;
+            exercise_twin_store_delegators(&store, &pid, &sp).await;
+            Ok(())
+        })
+        .await?;
+
+        crate::testing::postgres(async {
+            let cfg = PlatformConfig::default();
+            let store = crate::testing::store(&cfg);
+            let project_id = Uuid::new_v4().to_string();
+            let page_id = Uuid::new_v4().to_string();
+            let page_ep_only = Uuid::new_v4().to_string();
+            let form_id = Uuid::new_v4().to_string();
+
+            store
+                .seed_status_page(StatusPageRecord {
+                    id: page_id.clone(),
+                    project_id: project_id.clone(),
+                    name: "Seeded Status".into(),
+                    is_public: true,
+                    ..StatusPageRecord::default()
+                })
+                .await?;
+            store
+                .seed_status_page(StatusPageRecord {
+                    id: page_ep_only.clone(),
+                    project_id: project_id.clone(),
+                    name: "Episodes Only Status".into(),
+                    is_public: true,
+                    ..StatusPageRecord::default()
+                })
+                .await?;
+
+            // Exercises `seed_status_page_content` + `seed_status_page_incidents_and_episodes`
+            // (both incidents AND episodes, plus scheduled maintenances & announcements)
+            store
+                .seed_status_page_content(
+                    &page_id,
+                    StatusPageContent {
+                        overall_status: "Degraded".into(),
+                        resources: vec![json!({ "id": Uuid::new_v4().to_string(), "name": "API" })],
+                        incidents: vec![json!({
+                            "id": Uuid::new_v4().to_string(),
+                            "title": "Latency Spike",
+                            "description": "Elevated p99"
+                        })],
+                        episodes: vec![json!({
+                            "id": Uuid::new_v4().to_string(),
+                            "title": "Regional Outage Episode",
+                            "description": "Correlated alerts"
+                        })],
+                        scheduled_maintenances: vec![json!({
+                            "id": Uuid::new_v4().to_string(),
+                            "title": "DB Maintenance",
+                            "description": "Upgrade"
+                        })],
+                        announcements: vec![json!({
+                            "id": Uuid::new_v4().to_string(),
+                            "title": "Planned Notice",
+                            "description": "Heads up"
+                        })],
+                        ..StatusPageContent::default()
+                    },
+                )
+                .await?;
+
+            // Exercises the `first_incident_id == None` helper-incident path for episodes-only pages!
+            store
+                .seed_status_page_content(
+                    &page_ep_only,
+                    StatusPageContent {
+                        overall_status: "Degraded".into(),
+                        resources: vec![
+                            json!({ "id": Uuid::new_v4().to_string(), "name": "Edge" }),
+                        ],
+                        incidents: Vec::new(),
+                        episodes: vec![json!({
+                            "id": Uuid::new_v4().to_string(),
+                            "title": "Standalone Episode",
+                            "description": "No direct incident seeded"
+                        })],
+                        ..StatusPageContent::default()
+                    },
+                )
+                .await?;
+
+            // Exercises `seed_form` WITH logo_file_id + branding_logo + favicon_file_id + branding_favicon
+            store
+                .seed_form(FormRecord {
+                    id: form_id.clone(),
+                    project_id: project_id.clone(),
+                    share_key: Uuid::new_v4().to_string(),
+                    title: "Incident Intake".into(),
+                    description: "Submit an issue".into(),
+                    target_type: "Incident".into(),
+                    is_enabled: true,
+                    enable_follow_ups: true,
+                    fields: vec![json!({ "id": "f1", "label": "Title" })],
+                    logo_file_id: Some(Uuid::new_v4().to_string()),
+                    branding_logo: Some(("image/png".into(), vec![137, 80, 78, 71])),
+                    favicon_file_id: Some(Uuid::new_v4().to_string()),
+                    branding_favicon: Some(("image/x-icon".into(), vec![0, 0, 1, 0])),
+                    ..FormRecord::default()
+                })
+                .await?;
+
+            exercise_twin_store_delegators(&store, &project_id, &page_id).await;
+            Ok(())
+        })
+        .await
+    }
+}

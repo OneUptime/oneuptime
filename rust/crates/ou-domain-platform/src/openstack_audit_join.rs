@@ -563,6 +563,7 @@ mod tests {
     use super::*;
     use ou_cache::LocalCacheBackend;
     use ou_security::log_parsers::openstack_audit::parse;
+    use ou_security::log_parsers::scrubbed::CLIENT_ADDRESS_HIDDEN_BY_SCRUB_RULE;
     use ou_security::log_parsers::SecurityLogLine;
 
     #[test]
@@ -618,5 +619,205 @@ mod tests {
         name_users(&cache, project, &mut second, &[0]).await;
         assert_eq!(second[0].target_user, "alice");
         assert!(second[0].message.contains("alice"));
+    }
+
+    #[tokio::test]
+    async fn live_pg_enrich_events_names_projects_parts_scrubbed_ips_and_cached_users(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let cache = LocalCacheBackend::new(64);
+        let project_id = Uuid::new_v4();
+        let cloud_id = Uuid::new_v4();
+        let now = chrono::Utc::now();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'OS Join Co', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("osj-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "OpenStackCloud"
+                 ("_id", "version", "projectId", "name", "slug", "endpointInterface", "isCredentialSet")
+               VALUES ($1, 1, $2, 'prod-cloud', 'prod-cloud', 'public', TRUE)"#,
+        )
+        .bind(cloud_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        let os_proj_ext = "proj-ext-111";
+        let os_inst_ext = "inst-ext-222";
+        for (ext_id, kind_s, name, os_proj) in [
+            (os_proj_ext, "Project", "payments", None),
+            (os_inst_ext, "Instance", "web-1", Some(os_proj_ext)),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "OpenStackResource"
+                     ("_id", "version", "projectId", "openStackCloudId", "externalId", "kind",
+                      "name", "openStackProjectId", "lastSeenAt")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(cloud_id)
+            .bind(ext_id)
+            .bind(kind_s)
+            .bind(name)
+            .bind(os_proj)
+            .bind(now)
+            .execute(&pool)
+            .await?;
+        }
+
+        let uid = "abcdef0123456789abcdef0123456789";
+        let markers = scrubbed_address_attributes(ScrubbedAddressRole::Principal);
+        // Event 0: scrubbed principal IP, same request_id, initiator_id + initiator_name
+        let mut ev0 = NormalizedEvent {
+            principal_user: uid.to_string(),
+            message: format!(
+                "API call on {} by {uid}",
+                describe_openstack_project(os_proj_ext)
+            ),
+            target_resource: describe_openstack_project(os_proj_ext),
+            observables: vec![
+                describe_openstack_project(os_proj_ext),
+                describe_openstack_user(uid),
+            ],
+            ..NormalizedEvent::default()
+        };
+        ev0.attributes.insert(
+            SECURITY_LOG_FORMAT_ATTRIBUTE.into(),
+            Value::String(SecurityLogFormat::OpenStackAudit.as_str().into()),
+        );
+        ev0.attributes.insert(
+            openstack_audit_attribute::CLOUD.into(),
+            Value::String("prod-cloud".into()),
+        );
+        ev0.attributes.insert(
+            openstack_audit_attribute::REQUEST_ID.into(),
+            Value::String("req-scrub".into()),
+        );
+        ev0.attributes.insert(
+            openstack_audit_attribute::INITIATOR_ID.into(),
+            Value::String(uid.into()),
+        );
+        ev0.attributes.insert(
+            openstack_audit_attribute::INITIATOR_NAME.into(),
+            Value::String("diana".into()),
+        );
+        ev0.attributes.insert(
+            openstack_audit_attribute::PROJECT_ID.into(),
+            Value::String(os_proj_ext.into()),
+        );
+        ev0.attributes.insert(
+            openstack_audit_attribute::PART_KIND.into(),
+            Value::String("Project".into()),
+        );
+        ev0.attributes.insert(
+            openstack_audit_attribute::PART_ID.into(),
+            Value::String(os_proj_ext.into()),
+        );
+        ev0.attributes.insert(
+            markers.hidden.into(),
+            Value::String(CLIENT_ADDRESS_HIDDEN_BY_SCRUB_RULE.into()),
+        );
+        ev0.attributes
+            .insert(markers.scrubbed.into(), Value::String("[REDACTED]".into()));
+        ev0.attributes
+            .insert(markers.rule.into(), Value::String("hide-ip".into()));
+
+        // Event 1: Instance event in same request — inherits scrubbed markers + initiator,
+        // discovers openStackProjectId from Instance row -> rewrites project & part names!
+        let mut ev1 = NormalizedEvent {
+            target_user: uid.to_string(),
+            message: format!(
+                "Deleted {} in {} for {uid}",
+                describe_openstack_part("Instance", os_inst_ext),
+                describe_openstack_project("stale-proj")
+            ),
+            target_resource: describe_openstack_part("Instance", os_inst_ext),
+            observables: vec![
+                describe_openstack_part("Instance", os_inst_ext),
+                describe_openstack_user(uid),
+            ],
+            ..NormalizedEvent::default()
+        };
+        ev1.attributes.insert(
+            SECURITY_LOG_FORMAT_ATTRIBUTE.into(),
+            Value::String(SecurityLogFormat::OpenStackAudit.as_str().into()),
+        );
+        ev1.attributes.insert(
+            openstack_audit_attribute::CLOUD.into(),
+            Value::String("prod-cloud".into()),
+        );
+        ev1.attributes.insert(
+            openstack_audit_attribute::REQUEST_ID.into(),
+            Value::String("req-scrub".into()),
+        );
+        ev1.attributes.insert(
+            openstack_audit_attribute::PROJECT_ID.into(),
+            Value::String("stale-proj".into()),
+        );
+        ev1.attributes.insert(
+            openstack_audit_attribute::PART_KIND.into(),
+            Value::String("Instance".into()),
+        );
+        ev1.attributes.insert(
+            openstack_audit_attribute::PART_ID.into(),
+            Value::String(os_inst_ext.into()),
+        );
+        ev1.attributes.insert(
+            openstack_audit_attribute::USER_ID.into(),
+            Value::String(uid.into()),
+        );
+
+        // Event 2: non-OpenStack event is untouched
+        let ev2 = NormalizedEvent::default();
+        let mut events = vec![ev0, ev1, ev2];
+        enrich_events(&pool, &cache, project_id, &mut events).await;
+
+        // Verify Project & Instance enrichment + scrub marker propagation + user naming
+        assert_eq!(
+            read_text(
+                &events[0].attributes,
+                openstack_audit_attribute::PROJECT_NAME
+            ),
+            "payments"
+        );
+        assert_eq!(
+            read_text(&events[0].attributes, openstack_audit_attribute::PART_NAME),
+            "payments"
+        );
+        assert_eq!(events[0].principal_user, "diana");
+
+        assert_eq!(
+            read_text(&events[1].attributes, openstack_audit_attribute::PART_NAME),
+            "web-1"
+        );
+        assert_eq!(
+            read_text(
+                &events[1].attributes,
+                openstack_audit_attribute::PROJECT_NAME
+            ),
+            "payments"
+        );
+        assert_eq!(
+            events[1].attributes.get(markers.hidden),
+            Some(&Value::String(CLIENT_ADDRESS_HIDDEN_BY_SCRUB_RULE.into()))
+        );
+        assert_eq!(events[1].target_user, "diana");
+        assert!(events[1].message.contains("web-1"));
+        assert!(events[1].message.contains("payments"));
+        assert!(events[1].message.contains("diana"));
+
+        // Non-audit slice returns immediately
+        let mut empty_audit = vec![NormalizedEvent::default()];
+        enrich_events(&pool, &cache, project_id, &mut empty_audit).await;
+        Ok(())
     }
 }

@@ -1052,3 +1052,121 @@ pub(super) async fn record_attachment(
         .ok_or_else(attachment_not_found)?;
     Ok(attachment_response(&file, headers))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pg_store::PgPlatformStore;
+    use crate::state::PlatformConfig;
+    use axum::http::{HeaderMap, HeaderValue};
+
+    #[tokio::test]
+    async fn status_page_sso_oidc_and_cname_verification_work_against_live_pg(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let page_id = Uuid::new_v4();
+        let sso_id = Uuid::new_v4();
+        let oidc_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'SSO OIDC Test', $2, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("sp-sso-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "StatusPage"
+                 ("_id", "version", "projectId", "name", "slug", "isPublicStatusPage", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Corp Status', $3, true, NOW(), NOW())"#,
+        )
+        .bind(page_id)
+        .bind(project_id)
+        .bind(format!("corp-sp-{}", page_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "StatusPageSSO"
+                 ("_id", "version", "projectId", "statusPageId", "name", "description", "signatureMethod", "digestMethod", "signOnURL", "issuerURL", "publicCertificate", "isEnabled", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'Okta SAML', 'Corp SAML', 'sha256', 'sha256', 'https://idp.example.test/sso', 'https://idp.example.test', 'CERT', true, NOW(), NOW())"#,
+        )
+        .bind(sso_id)
+        .bind(project_id)
+        .bind(page_id)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "StatusPageOIDC"
+                 ("_id", "version", "projectId", "statusPageId", "name", "description", "clientId", "clientSecret", "issuerURL", "discoveryURL", "scopes", "emailClaimName", "isEnabled", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'Auth0 OIDC', 'Corp OIDC', 'cid', 'csec', 'https://auth.example.test', 'https://auth.example.test/.well-known', 'openid email', 'email', true, NOW(), NOW())"#,
+        )
+        .bind(oidc_id)
+        .bind(project_id)
+        .bind(page_id)
+        .execute(&pool)
+        .await?;
+
+        let cfg = PlatformConfig::default();
+        let pg_store = Arc::new(PgPlatformStore::new(pool.clone(), &cfg));
+        let in_mem = PlatformDomainState::in_memory();
+        let state = Arc::new(PlatformDomainState::with_components(
+            cfg,
+            pg_store,
+            in_mem.data_source_executor.clone(),
+            in_mem.oauth_provider.clone(),
+            in_mem.health_probe.clone(),
+        ));
+
+        let sso = status_page_sso(State(Arc::clone(&state)), Path(page_id.to_string())).await?;
+        assert_eq!(sso.0["data"].as_array().map(Vec::len), Some(1));
+        assert_eq!(sso.0["data"][0]["name"], json!("Okta SAML"));
+
+        let oidc = status_page_oidc(State(Arc::clone(&state)), Path(page_id.to_string())).await?;
+        assert_eq!(oidc.0["data"].as_array().map(Vec::len), Some(1));
+        assert_eq!(oidc.0["data"][0]["name"], json!("Auth0 OIDC"));
+
+        // CNAME verification missing Host -> 400
+        assert!(status_page_cname_verification(
+            State(Arc::clone(&state)),
+            RequestHeaders::anonymous(HeaderMap::new()),
+            Path("tok".into()),
+        )
+        .await
+        .is_err());
+
+        // CNAME verification with unknown Host -> error
+        let mut h = HeaderMap::new();
+        h.insert(
+            header::HOST,
+            HeaderValue::from_static("unknown.example.test"),
+        );
+        assert!(status_page_cname_verification(
+            State(Arc::clone(&state)),
+            RequestHeaders::anonymous(h),
+            Path("tok".into()),
+        )
+        .await
+        .is_err());
+
+        // Announcement attachment without caller permission -> 404
+        let att_err = announcement_attachment(
+            State(state),
+            RequestHeaders::anonymous(HeaderMap::new()),
+            Path((
+                project_id.to_string(),
+                Uuid::new_v4().to_string(),
+                Uuid::new_v4().to_string(),
+            )),
+        )
+        .await;
+        assert!(att_err.is_err());
+        Ok(())
+    }
+}

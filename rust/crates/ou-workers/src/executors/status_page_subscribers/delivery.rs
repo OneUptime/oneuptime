@@ -9,6 +9,7 @@ use crate::user_notifications::{resolve_url_ips, ChannelDispatcher, Notification
 use chrono::{DateTime, Utc};
 use futures::stream::{self, StreamExt};
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_delivery_ledger::{
     DeliveryChannel, DeliveryConfig, DeliveryDestination, DeliveryDispatch, DeliveryProvider,
 };
@@ -16,6 +17,8 @@ use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfPolicy};
 use ou_i18n::ServerTranslator;
 use ou_markdown::email::render_email_markdown;
 use ou_markdown::escape::safe_html_escape;
+use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
+use ou_model_hooks::DashboardUrl;
 use ou_notifications::custom_channel::allows_private_network_webhooks;
 use ou_notifications::email_settings::EmailServer;
 use ou_notifications::email_templates::EmailEnvelope;
@@ -1775,7 +1778,8 @@ pub(super) async fn send_unsigned_subscriber_webhook(
 }
 
 pub(super) async fn write_subscriber_notification_feed(
-    pool: &PgPool,
+    deps: &ExecutorDeps,
+    kind: SubscriberNotificationJobKind,
     payload: &EventNotificationPayload,
     status: &str,
     message: &str,
@@ -1787,47 +1791,46 @@ pub(super) async fn write_subscriber_notification_feed(
     } else {
         "#ef4444"
     };
-    if let Some(inc_id) = payload.incident_id {
-        let _ = sqlx::query(
-            r#"INSERT INTO "IncidentFeed" (
-                   "_id", "createdAt", "updatedAt", "version", "projectId", "incidentId",
-                   "incidentFeedEventType", "feedInfoInMarkdown", "displayColor", "postedAt"
-               ) VALUES ($1, NOW(), NOW(), 1, $2, $3, 'SubscriberNotificationSent', $4, $5, NOW())"#,
+    let record = if let Some(inc_id) = payload.incident_id {
+        WorkspaceRecord::new(
+            payload.project_id.to_string(),
+            WorkspaceEventType::Incident,
+            inc_id.to_string(),
         )
-        .bind(Uuid::new_v4())
-        .bind(payload.project_id)
-        .bind(inc_id)
-        .bind(message)
-        .bind(color)
-        .execute(pool)
-        .await;
     } else if let Some(ep_id) = payload.episode_id {
-        let _ = sqlx::query(
-            r#"INSERT INTO "IncidentEpisodeFeed" (
-                   "_id", "createdAt", "updatedAt", "version", "projectId", "incidentEpisodeId",
-                   "incidentEpisodeFeedEventType", "feedInfoInMarkdown", "displayColor", "postedAt"
-               ) VALUES ($1, NOW(), NOW(), 1, $2, $3, 'SubscriberNotificationSent', $4, $5, NOW())"#,
+        WorkspaceRecord::new(
+            payload.project_id.to_string(),
+            WorkspaceEventType::IncidentEpisode,
+            ep_id.to_string(),
         )
-        .bind(Uuid::new_v4())
-        .bind(payload.project_id)
-        .bind(ep_id)
-        .bind(message)
-        .bind(color)
-        .execute(pool)
-        .await;
     } else if let Some(sm_id) = payload.scheduled_maintenance_id {
-        let _ = sqlx::query(
-            r#"INSERT INTO "ScheduledMaintenanceFeed" (
-                   "_id", "createdAt", "updatedAt", "version", "projectId", "scheduledMaintenanceId",
-                   "scheduledMaintenanceFeedEventType", "feedInfoInMarkdown", "displayColor", "postedAt"
-               ) VALUES ($1, NOW(), NOW(), 1, $2, $3, 'SubscriberNotificationSent', $4, $5, NOW())"#,
+        WorkspaceRecord::new(
+            payload.project_id.to_string(),
+            WorkspaceEventType::ScheduledMaintenance,
+            sm_id.to_string(),
         )
-        .bind(Uuid::new_v4())
-        .bind(payload.project_id)
-        .bind(sm_id)
-        .bind(message)
-        .bind(color)
-        .execute(pool)
-        .await;
+    } else {
+        return;
+    };
+
+    // Match Node's IncidentPublicNote/SendNotificationToSubscribers.ts:1112 and
+    // IncidentStateTimeline/SendNotificationToSubscribers.ts:1181: when subscriber
+    // delivery falls short (`status == "Failed"`), post the incident feed item to
+    // the incident's workspace channels so responders see that subscribers were missed.
+    let should_post_workspace_notification = status == "Failed"
+        && record.event_type == WorkspaceEventType::Incident
+        && matches!(
+            kind,
+            SubscriberNotificationJobKind::IncidentNoteCreated
+                | SubscriberNotificationJobKind::IncidentStateChanged
+        );
+    let mut entry = RecordEntry::new("SubscriberNotificationSent", message).color(color);
+    if should_post_workspace_notification {
+        entry = entry.posted();
     }
+    let feeds = RecordFeeds::new(
+        DashboardUrl::from_env(&deps.env),
+        Arc::clone(&deps.workspace_messaging),
+    );
+    feeds.write(&deps.service, &record, entry).await;
 }

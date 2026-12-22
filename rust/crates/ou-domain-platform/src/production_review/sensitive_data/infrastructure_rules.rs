@@ -2012,6 +2012,62 @@ mod tests {
             SafeValue::WeakTls.value_for("'tls1_0'"),
             Some("'TLS1_2'".to_string())
         );
+
+        // Exercise remaining INFRASTRUCTURE_RULES checks across Terraform, Bicep, and K8s YAML
+        let tf_lines = [
+            "resource \"aws_s3_bucket\" \"open\" {",
+            "  acl = \"public-read-write\"",
+            "  access_control = \"PublicRead\"",
+            "  access_control = \"PublicReadWrite\"",
+            "  predefined_acl = \"publicRead\"",
+            "  predefined_acl = \"publicReadWrite\"",
+            "  member = \"allUsers\"",
+            "  container_access_type = \"blob\"",
+            "  public_read_access = true",
+            "  public_access_prevention = \"inherited\"",
+            "  public_network_access_enabled = true",
+            "  shared_accounts = [\"all\"]",
+            "  shared_accounts = [\"123456789012\"]",
+            "  encryption = \"unencrypted\"",
+            "  enable_non_ssl_port = true",
+            "  ssl_enforcement = \"Disabled\"",
+            "  ssl_mode = \"ALLOW_UNENCRYPTED_AND_ENCRYPTED\"",
+            "  min_tls_version = \"TLS1_0\"",
+            "  start_ip_address = \"0.0.0.0\"",
+            "  end_ip_address = \"255.255.255.255\"",
+            "  encrypt_at_rest {",
+            "    enabled = false",
+            "  }",
+            "  authorized_networks {",
+            "    value = \"0.0.0.0/0\"",
+            "  }",
+            "}",
+            "resource \"aws_s3_bucket_policy\" \"allow_all\" {",
+            "  effect = \"Allow\"",
+            "  principal = \"*\"",
+            "}",
+            "resource \"aws_sqs_queue_policy\" \"queue_allow\" {",
+            "  effect = \"Allow\"",
+            "  principal = \"*\"",
+            "}",
+        ];
+        let leaks = leaks_in("infra/storage.tf", &tf_lines);
+        assert!(leaks.iter().any(|l| l.check_id == "public-read"));
+        assert!(leaks.iter().any(|l| l.check_id == "public-write"));
+        assert!(leaks
+            .iter()
+            .any(|l| l.check_id == "public-access-not-blocked"));
+        assert!(leaks.iter().any(|l| l.check_id == "internet-reachable"));
+        assert!(leaks.iter().any(|l| l.check_id == "open-to-all-addresses"));
+        assert!(leaks.iter().any(|l| l.check_id == "snapshot-public"));
+        assert!(leaks
+            .iter()
+            .any(|l| l.check_id == "snapshot-shared-externally"));
+        assert!(leaks.iter().any(|l| l.check_id == "not-encrypted-at-rest"));
+        assert!(leaks
+            .iter()
+            .any(|l| l.check_id == "encryption-in-transit-not-enforced"));
+        assert!(leaks.iter().any(|l| l.check_id == "weak-tls"));
     }
 
     #[test]

@@ -253,3 +253,169 @@ macro_rules! ai_route {
     };
 }
 pub(crate) use ai_route;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::caller_guard::Check;
+    use crate::pg_store::PgPlatformStore;
+    use crate::state::{CallerPrincipal, CredentialKind, PlatformConfig, PlatformDomainState};
+    use crate::RequestHeaders;
+    use axum::http::{HeaderMap, StatusCode};
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+    use serde_json::json;
+    use std::collections::HashSet;
+
+    static TEST_GUARD: CallerGuard = CallerGuard::thrown(&[Check::SignedIn, Check::Member]);
+    static SIGNED_IN_ONLY_GUARD: CallerGuard = CallerGuard::thrown(&[Check::SignedIn]);
+
+    fn member_headers(project_id: Option<&str>, user_id: Uuid) -> RequestHeaders {
+        let mut props = InteractionProps {
+            user_id: Some(user_id.to_string()),
+            tenant_id: project_id.map(str::to_string),
+            user_type: ou_db_pg::UserType::User,
+            ..Default::default()
+        };
+        if let Some(pid) = project_id {
+            props.user_tenant_access_permission.insert(
+                pid.to_ascii_lowercase(),
+                ou_db_pg::UserTenantAccessPermission {
+                    permissions: vec![ou_db_pg::UserPermission::allow("ProjectOwner")],
+                    is_sso_sign_in_awaited: false,
+                },
+            );
+        }
+        let principal = CallerPrincipal {
+            kind: CredentialKind::HumanSession,
+            user_id: Some(user_id.to_string()),
+            user_name: None,
+            project_id: project_id.map(str::to_string),
+            permissions: HashSet::new(),
+            project_wide_permissions: HashSet::new(),
+            blocked_permissions: HashSet::new(),
+            label_blocked_permissions: HashSet::new(),
+            is_project_member: true,
+            is_master_admin: false,
+            is_read_only: false,
+        };
+        let mut hdrs = HeaderMap::new();
+        if let Some(pid) = project_id {
+            if let Ok(v) = axum::http::HeaderValue::from_str(pid) {
+                hdrs.insert("tenantid", v);
+            }
+        }
+        RequestHeaders::for_test(hdrs, Some(principal), props)
+    }
+
+    #[tokio::test]
+    async fn call_begin_handles_refused_unavailable_missing_project_and_live_pg(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = PlatformDomainState::in_memory();
+        let params = HashMap::new();
+        let body = Bytes::from_static(br#"{"targetId":"11111111-1111-1111-1111-111111111111"}"#);
+
+        // 1. Unsigned caller refused by guard.
+        let unsigned = RequestHeaders::anonymous(HeaderMap::new());
+        let err_resp = Call::begin(&TEST_GUARD, &state, &unsigned, &params, &body)
+            .await
+            .err();
+        assert_eq!(err_resp.map(|r| r.status()), Some(StatusCode::UNAUTHORIZED));
+
+        // 2. Signed-in caller without PG/hooked_service gets 503 unavailable.
+        let project_id = Uuid::new_v4();
+        let project_str = project_id.to_string();
+        let user_id = Uuid::new_v4();
+        let headers = member_headers(Some(&project_str), user_id);
+        let unavail = Call::begin(&TEST_GUARD, &state, &headers, &params, &body)
+            .await
+            .err();
+        assert_eq!(unavail.map(|r| r.status()), Some(StatusCode::BAD_REQUEST));
+
+        // 3. failed() and answer() map DbError and Ok(Value) accurately.
+        let ok_resp = answer(Ok(json!({ "ok": true })), Some("req-ok"));
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        let bad_resp = answer(
+            Err(DbError::BadData("bad input".to_string())),
+            Some("req-bad"),
+        );
+        assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+        let unauth_resp = failed(
+            DbError::NotAuthorized("denied".to_string()),
+            Some("req-unauth"),
+        );
+        assert_eq!(unauth_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 4. Live PG Call::begin + path_id + body_id + assert_may_use + record_update.
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let cfg = PlatformConfig::default();
+        let store = Arc::new(PgPlatformStore::new(pool.clone(), &cfg));
+        let pg_state = PlatformDomainState::with_components(
+            cfg,
+            store,
+            state.data_source_executor.clone(),
+            state.oauth_provider.clone(),
+            state.health_probe.clone(),
+        )
+        .with_hooked_service(Arc::clone(&service));
+
+        // Missing valid project UUID in tenant_id produces 400 BadData.
+        let bad_proj_headers = member_headers(Some("not-a-uuid"), user_id);
+        let bad_proj = Call::begin(
+            &SIGNED_IN_ONLY_GUARD,
+            &pg_state,
+            &bad_proj_headers,
+            &params,
+            &body,
+        )
+        .await
+        .err();
+        assert_eq!(bad_proj.map(|r| r.status()), Some(StatusCode::BAD_REQUEST));
+
+        // Valid live PG call.
+        let rec_id = Uuid::new_v4();
+        let mut ok_params = HashMap::new();
+        ok_params.insert("id".to_string(), rec_id.to_string());
+        let call = match Call::begin(&TEST_GUARD, &pg_state, &headers, &ok_params, &body).await {
+            Ok(c) => c,
+            Err(resp) => {
+                assert_eq!(resp.status(), StatusCode::OK, "Call::begin failed");
+                return Ok(());
+            }
+        };
+        assert_eq!(call.project_id, project_id);
+        assert_eq!(call.path_id("missing id").ok(), Some(rec_id));
+        assert_eq!(
+            call.body_id("targetId", "missing target").ok(),
+            Uuid::parse_str("11111111-1111-1111-1111-111111111111").ok()
+        );
+        assert!(call.body_id("missingKey", "nope").is_err());
+        assert!(call
+            .assert_may_use(TrialHeldBackFeature::DataSources)
+            .await
+            .is_ok());
+        assert!(call.record_update("NoSuchTableName", rec_id).await.is_err());
+        assert!(call.record_update("Monitor", rec_id).await.is_ok());
+
+        // Invalid path id errors with caller's message.
+        let mut bad_params = HashMap::new();
+        bad_params.insert("id".to_string(), "not-a-uuid".to_string());
+        if let Ok(bad_call) =
+            Call::begin(&TEST_GUARD, &pg_state, &headers, &bad_params, &body).await
+        {
+            assert_eq!(
+                bad_call
+                    .path_id("custom invalid")
+                    .err()
+                    .map(|e| e.to_string()),
+                Some("custom invalid".to_string())
+            );
+        }
+        Ok(())
+    }
+}

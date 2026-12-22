@@ -1558,3 +1558,384 @@ async fn read_infrastructure_placements_and_deps(
         .collect();
     Ok((placements, infra_deps, dependency_truncation))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pg_store::PgPlatformStore;
+    use crate::state::{PlatformConfig, PlatformStore};
+    use crate::topology::{
+        TopologyCollectionCursor, TopologyCollectionRequest, TopologyCollectionSearchRequest,
+        TopologyCollectionSearchType, TopologyConnectionSection, TopologyConnectionsPage,
+        TopologyEntityAllTimeConnectionsRequest, TopologyEntityConnectionsRequest,
+        TopologyEntityRequest, TopologyEntityTarget,
+    };
+
+    #[tokio::test]
+    async fn pg_topology_service_map_infrastructure_collections_and_entity_drawers_work_live(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let now = Utc::now();
+        let range_start = now - chrono::Duration::hours(24);
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'Topo PG Live', $2, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("topo-pg-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        // Seed services, a database, cluster, node, pod, and > INLINE_FLAT_ITEMS_PER_TYPE flat items (s3.bucket)
+        let items: Vec<(&str, &str, &str)> = vec![
+            ("svc:api", "service", "api"),
+            ("svc:worker", "service", "worker"),
+            ("db:orders", "database", "orders-db"),
+            ("k8s:cluster-1", "k8s.cluster", "prod-cluster"),
+            ("k8s:node-1", "k8s.node", "node-1"),
+            ("k8s:pod-1", "k8s.pod", "api-pod-1"),
+        ];
+        for (ek, et, name) in &items {
+            sqlx::query(
+                r#"INSERT INTO "InventoryItem"
+                     ("_id", "version", "projectId", "entityKey", "entityType", "displayName", "source", "firstSeenAt", "lastSeenAt", "isArchived", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, $4, $5, 'otel', NOW() - INTERVAL '2 hours', NOW(), false, NOW(), NOW())"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(ek)
+            .bind(et)
+            .bind(name)
+            .execute(&pool)
+            .await?;
+        }
+
+        // Seed 1,001 s3.bucket items (> INLINE_FLAT_ITEMS_PER_TYPE = 1000) in one SQL statement so collection path triggers!
+        sqlx::query(
+            r#"INSERT INTO "InventoryItem"
+                 ("_id", "version", "projectId", "entityKey", "entityType", "displayName", "source", "firstSeenAt", "lastSeenAt", "isArchived", "createdAt", "updatedAt")
+               SELECT gen_random_uuid(), 1, $1, 's3:bucket-' || lpad(g::text, 4, '0'), 's3.bucket', 'logs-bucket-' || lpad(g::text, 4, '0'), 'aws', NOW() - INTERVAL '2 hours', NOW(), false, NOW(), NOW()
+               FROM generate_series(1, 1001) AS g"#,
+        )
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        // Seed relationships: depends-on, runs-on, part-of
+        let rels: Vec<(&str, &str, &str)> = vec![
+            ("svc:api", "svc:worker", REL_DEPENDS_ON),
+            ("svc:api", "db:orders", REL_DEPENDS_ON),
+            ("svc:api", "k8s:pod-1", "runs-on"),
+            ("k8s:pod-1", "k8s:node-1", "runs-on"),
+            ("k8s:node-1", "k8s:cluster-1", "part-of"),
+        ];
+        for (from, to, rtype) in &rels {
+            sqlx::query(
+                r#"INSERT INTO "InventoryItemRelationship"
+                     ("_id", "version", "projectId", "fromEntityKey", "toEntityKey", "relationshipType", "source", "callCount", "errorCount", "avgDurationMs", "firstSeenAt", "lastSeenAt", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, $4, $5, 'otel', 100, 2, 15, NOW() - INTERVAL '1 hour', NOW(), NOW(), NOW())"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(from)
+            .bind(to)
+            .bind(rtype)
+            .execute(&pool)
+            .await?;
+        }
+
+        let cfg = PlatformConfig::default();
+        let store = PgPlatformStore::new(pool.clone(), &cfg);
+        let pid = project_id.to_string();
+
+        // 1. Service Map
+        let sm = store.topology_service_map(&pid, range_start, now).await?;
+        assert!(sm["entities"].as_array().is_some_and(|a| a.len() >= 2));
+        assert!(sm["dependencies"].as_array().is_some_and(|a| !a.is_empty()));
+
+        // 2. Infrastructure (includes nested cluster->node->pod AND flat s3.bucket collection!)
+        let infra = store
+            .topology_infrastructure(&pid, range_start, now)
+            .await?;
+        assert!(infra["nodes"].as_array().is_some_and(|a| !a.is_empty()));
+        assert!(infra["collections"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|c| c["type"] == json!("s3.bucket"))));
+
+        // 3. Collection page & collection search
+        let page = store
+            .topology_collection_page(
+                &pid,
+                &TopologyCollectionRequest {
+                    range_start,
+                    entity_type: "s3.bucket".into(),
+                    include_inactive: true,
+                    name_terms: vec!["logs-bucket".into()],
+                    cursor: None,
+                    limit: 10,
+                },
+                now,
+            )
+            .await?;
+        assert_eq!(page["items"].as_array().map(Vec::len), Some(10));
+
+        let search = store
+            .topology_collection_search(
+                &pid,
+                &TopologyCollectionSearchRequest {
+                    range_start,
+                    include_inactive: true,
+                    types: vec![TopologyCollectionSearchType {
+                        entity_type: "s3.bucket".into(),
+                        name_terms: vec!["bucket-0".into()],
+                    }],
+                },
+                now,
+            )
+            .await?;
+        assert!(search.is_object());
+
+        // 4. Ranged entity + ranged connections + all-time entity + all-time connections
+        let target = TopologyEntityTarget {
+            entity_key: "svc:api".into(),
+            entity_type: Some("service".into()),
+        };
+        let ent = store
+            .topology_entity(
+                &pid,
+                &TopologyEntityRequest {
+                    range_start,
+                    target: target.clone(),
+                },
+                now,
+            )
+            .await?;
+        assert!(ent.is_object());
+
+        let conns = store
+            .topology_entity_connections(
+                &pid,
+                &TopologyEntityConnectionsRequest {
+                    range_start,
+                    target: target.clone(),
+                    page: TopologyConnectionsPage {
+                        section: TopologyConnectionSection::Calls,
+                        offset: 0,
+                        limit: 10,
+                    },
+                },
+                now,
+            )
+            .await?;
+        assert!(conns.is_object());
+
+        let all_time = store.topology_entity_all_time(&pid, &target, now).await?;
+        assert!(all_time.is_object());
+
+        let all_time_conns = store
+            .topology_entity_all_time_connections(
+                &pid,
+                &TopologyEntityAllTimeConnectionsRequest {
+                    target,
+                    page: TopologyConnectionsPage {
+                        section: TopologyConnectionSection::Calls,
+                        offset: 0,
+                        limit: 10,
+                    },
+                },
+                now,
+            )
+            .await?;
+        assert!(all_time_conns.is_object());
+
+        // 5. Duplicate entityKey winner deduplication, cap overflow counts, cursor paging,
+        //    empty/invalid project IDs, and `decode_pg_sections` coverage.
+        // Insert a duplicate "svc:api" item under a different entityType (matching PG's
+        // unique index on (projectId, entityType, entityKey)) + extra service "svc:billing"
+        // + extra DB "db:analytics" so `read_winner_scope` finds duplicate keys and `cap = 1`
+        // triggers COUNT queries.
+        for (ekey, etype, name) in [
+            ("svc:api", "database", "API Duplicate Key"),
+            ("svc:billing", "service", "Billing Service"),
+            ("db:analytics", "database", "Analytics DB"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "InventoryItem" (
+                       "_id", "version", "projectId", "entityKey", "entityType", "displayName",
+                       "source", "isArchived", "lastSeenAt", "createdAt", "updatedAt"
+                   ) VALUES ($1, 1, $2, $3, $4, $5, 'otel', false, NOW(), NOW(), NOW())"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(ekey)
+            .bind(etype)
+            .bind(name)
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "InventoryItemRelationship" (
+                   "_id", "version", "projectId", "fromEntityKey", "toEntityKey",
+                   "relationshipType", "source", "callCount", "errorCount", "avgDurationMs",
+                   "firstSeenAt", "lastSeenAt", "createdAt", "updatedAt"
+               ) VALUES ($1, 1, $2, 'svc:api', 'db:analytics', 'depends-on', 'otel', 20, 0, 5, NOW() - INTERVAL '1 hour', NOW(), NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        // Direct cap=1 transaction tests for `read_service_map_entities` & `read_dependencies_capped`
+        // (both `callee_keys: None` and `Some(...)`) with active `WinnerScope` duplicate keys.
+        let mut tx = begin_readonly_snapshot(&pool).await?;
+        let ptypes = read_project_types(&mut tx, project_id).await?;
+        let winner = read_winner_scope(&mut tx, project_id, ptypes).await?;
+        assert!(winner.duplicate_keys.iter().any(|k| k == "svc:api"));
+
+        let (svc_capped, svc_total) =
+            read_service_map_entities(&mut tx, project_id, &winner, None, 1).await?;
+        assert_eq!(svc_capped.len(), 1);
+        assert!(svc_total >= 3);
+
+        let callees = vec!["db:orders".to_string(), "db:analytics".to_string()];
+        let (callee_capped, callee_total) =
+            read_service_map_entities(&mut tx, project_id, &winner, Some(&callees), 1).await?;
+        assert_eq!(callee_capped.len(), 1);
+        assert!(callee_total >= 2);
+
+        let svc_keys = vec!["svc:api".to_string(), "svc:worker".to_string()];
+        let (deps_capped, deps_total) =
+            read_dependencies_capped(&mut tx, project_id, range_start, &svc_keys, None, 1).await?;
+        assert_eq!(deps_capped.len(), 1);
+        assert!(deps_total >= 3);
+
+        let (deps_callee_capped, deps_callee_total) = read_dependencies_capped(
+            &mut tx,
+            project_id,
+            range_start,
+            &svc_keys,
+            Some(&callees),
+            1,
+        )
+        .await?;
+        assert_eq!(deps_callee_capped.len(), 1);
+        assert!(deps_callee_total >= 2);
+        tx.commit().await?;
+
+        // Collection pagination with cursor + empty search + invalid project UUID fallbacks
+        let next_cursor_obj = page["nextCursor"].as_object().cloned();
+        if let Some(cur) = next_cursor_obj {
+            let page2 = store
+                .topology_collection_page(
+                    &pid,
+                    &TopologyCollectionRequest {
+                        range_start,
+                        entity_type: "s3.bucket".into(),
+                        include_inactive: false,
+                        name_terms: vec!["logs-bucket".into()],
+                        cursor: Some(TopologyCollectionCursor {
+                            name: cur["name"].as_str().unwrap_or("").to_string(),
+                            key: cur["key"].as_str().unwrap_or("").to_string(),
+                        }),
+                        limit: 5,
+                    },
+                    now,
+                )
+                .await?;
+            assert_eq!(page2["items"].as_array().map(Vec::len), Some(5));
+        }
+        let empty_search = store
+            .topology_collection_search(
+                &pid,
+                &TopologyCollectionSearchRequest {
+                    range_start,
+                    include_inactive: true,
+                    types: Vec::new(),
+                },
+                now,
+            )
+            .await?;
+        assert_eq!(empty_search["matches"], json!([]));
+
+        let invalid_sm = store
+            .topology_service_map("not-a-uuid", range_start, now)
+            .await?;
+        assert_eq!(invalid_sm["entities"], json!([]));
+        let invalid_infra = store
+            .topology_infrastructure("not-a-uuid", range_start, now)
+            .await?;
+        assert_eq!(invalid_infra["nodes"], json!([]));
+        let invalid_page = store
+            .topology_collection_page(
+                "not-a-uuid",
+                &TopologyCollectionRequest {
+                    range_start,
+                    entity_type: "s3.bucket".into(),
+                    include_inactive: true,
+                    name_terms: Vec::new(),
+                    cursor: None,
+                    limit: 5,
+                },
+                now,
+            )
+            .await?;
+        assert_eq!(invalid_page["total"], json!(0));
+        let invalid_search = store
+            .topology_collection_search(
+                "not-a-uuid",
+                &TopologyCollectionSearchRequest {
+                    range_start,
+                    include_inactive: true,
+                    types: Vec::new(),
+                },
+                now,
+            )
+            .await?;
+        assert_eq!(invalid_search["matches"], json!([]));
+
+        // `decode_pg_sections`: None row + synthetic PG row with sections, rows, nextOffset, and scan cap
+        let (empty_sec, empty_trunc) = decode_pg_sections(None, 0)?;
+        assert!(!empty_trunc);
+        assert_eq!(empty_sec["calls"]["total"], json!(0));
+
+        let synth_row = sqlx::query(
+            r#"SELECT $1::int AS "scanned", $2::jsonb AS "sections", $3::jsonb AS "rows""#,
+        )
+        .bind(i32::try_from(ENTITY_CONNECTION_SCAN_LIMIT + 5).unwrap_or(i32::MAX))
+        .bind(json!([
+            { "section": "calls", "total": 10, "unknownTotal": 1 },
+            { "section": "calledBy", "total": 1, "unknownTotal": 0 }
+        ]))
+        .bind(json!([
+            { "section": "calls", "key": "db:main", "type": "database" },
+            { "section": "calledBy", "key": "svc:edge", "type": "service" }
+        ]))
+        .fetch_one(&pool)
+        .await?;
+        let (decoded_sec, decoded_trunc) = decode_pg_sections(Some(&synth_row), 0)?;
+        assert!(decoded_trunc);
+        assert_eq!(decoded_sec["calls"]["total"], json!(10));
+        assert_eq!(decoded_sec["calls"]["unknownTotal"], json!(1));
+        assert_eq!(decoded_sec["calls"]["nextOffset"], json!(1));
+        assert_eq!(decoded_sec["calledBy"]["nextOffset"], Value::Null);
+
+        // Cleanup
+        let _ = sqlx::query(r#"DELETE FROM "InventoryItemRelationship" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "InventoryItem" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "Project" WHERE "_id" = $1"#)
+            .bind(project_id)
+            .execute(&pool)
+            .await;
+        Ok(())
+    }
+}

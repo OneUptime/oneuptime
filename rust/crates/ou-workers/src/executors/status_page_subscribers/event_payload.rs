@@ -307,7 +307,7 @@ async fn process_pending_subscriber_event_row(
     .await;
 
     // Write feed entry for incidents, episodes, and scheduled maintenance.
-    write_subscriber_notification_feed(&deps.pool, &payload_opt, final_status, &final_msg).await;
+    write_subscriber_notification_feed(deps, kind, &payload_opt, final_status, &final_msg).await;
 
     release_project_slot(semaphore, permit, job_name, project_id).await;
     processed.fetch_add(1, Ordering::Relaxed);

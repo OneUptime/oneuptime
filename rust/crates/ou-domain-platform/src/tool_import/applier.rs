@@ -1905,6 +1905,132 @@ pub fn is_same_name(name: &str, existing: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tool_import::types::{
+        item_key, ImportedIncidentCustomField, ImportedIncidentRole, ImportedIncidentRoleKind,
+        ImportedIncidentSeverity, ImportedIncidentState, ImportedIncidentStateKind,
+        ImportedMonitor, ImportedPerson, ImportedPolicy, ImportedPolicyLevel, ImportedRestriction,
+        ImportedRotation, ImportedSchedule, ImportedService, ImportedStatusPage,
+        ImportedStatusPageGroup, ImportedStatusPageResource, ImportedStatusPageSubscriber,
+        ImportedTeam, ToolImportItemSummary,
+    };
+    use ou_db_pg::hooks::{HookContext, ModelHooks, OnCreate, PgHookRegistry};
+    use ou_db_pg::props::{PlanType, UserPermission, UserTenantAccessPermission};
+    use ou_db_pg::{PgRow, PgServiceConfig, SqlxPgExecutor};
+    use ou_domain_incidents::hooks::{
+        register_model_hooks as register_incident_hooks, IncidentsHookDeps,
+    };
+    use ou_model_hooks::{register_model_hooks, ModelHookDeps};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+    struct TestTeamMemberInviteHook {
+        pool: PgPool,
+    }
+
+    #[async_trait]
+    impl ModelHooks for TestTeamMemberInviteHook {
+        async fn on_before_create(
+            &self,
+            _ctx: HookContext<'_>,
+            mut create_by: CreateBy,
+        ) -> Result<OnCreate, DbError> {
+            if let Some(email) = create_by
+                .misc_data_props
+                .get("email")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if email == "already@acme.test" || email == "missing-already@acme.test" {
+                    return Err(DbError::BadData(ALREADY_INVITED_MESSAGE.to_string()));
+                }
+                let uid = Uuid::new_v4();
+                sqlx::query(
+                    r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug")
+                       VALUES ($1, 1, $2, $3, $4)"#,
+                )
+                .bind(uid)
+                .bind(
+                    create_by
+                        .misc_data_props
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Invited"),
+                )
+                .bind(email)
+                .bind(format!("u-{}", uid.simple()))
+                .execute(&self.pool)
+                .await
+                .map_err(|e| DbError::Database(e.to_string()))?;
+                create_by
+                    .data
+                    .insert("userId".into(), json!(uid.to_string()));
+            }
+            Ok(OnCreate::new(create_by))
+        }
+    }
+
+    struct DuplicateNameTeamHook;
+
+    #[async_trait]
+    impl ModelHooks for DuplicateNameTeamHook {
+        async fn on_before_create(
+            &self,
+            _ctx: HookContext<'_>,
+            create_by: CreateBy,
+        ) -> Result<OnCreate, DbError> {
+            if create_by.data.get("name").and_then(Value::as_str) == Some("Taken Team") {
+                return Err(DbError::NameTaken {
+                    message: "A team with this name already exists.".to_string(),
+                    key_columns: Vec::new(),
+                    constraint: None,
+                    taken_by: None,
+                });
+            }
+            Ok(OnCreate::new(create_by))
+        }
+    }
+
+    struct CountingProgress {
+        stop_after: usize,
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl ApplyProgress for CountingProgress {
+        async fn progress(&self, _done: u64, _total: u64, _kind: Option<Kind>) -> bool {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            n < self.stop_after
+        }
+    }
+
+    fn plan_item(
+        kind: Kind,
+        source_id: &str,
+        name: &str,
+        action: ToolImportAction,
+    ) -> ToolImportPlanItem {
+        ToolImportPlanItem {
+            key: item_key(kind, source_id),
+            kind,
+            source_id: source_id.to_string(),
+            name: name.to_string(),
+            action,
+            reason: None,
+            notes: Vec::new(),
+            existing_record_id: None,
+            additional_record_ids: None,
+            is_selectable: matches!(action, ToolImportAction::Create | ToolImportAction::Invite),
+            is_selected_by_default: matches!(
+                action,
+                ToolImportAction::Create | ToolImportAction::Invite
+            ),
+            summary: ToolImportItemSummary::default(),
+            references: Vec::new(),
+        }
+    }
 
     #[test]
     fn a_taken_name_is_numbered_within_the_column() {
@@ -1913,5 +2039,868 @@ mod tests {
         let long = "x".repeat(100);
         assert_eq!(numbered_name(&long, 3, 100).chars().count(), 100);
         assert_eq!(to_error_message("  "), "Something went wrong.");
+        let huge = "e".repeat(600);
+        let truncated = to_error_message(&huge);
+        assert_eq!(truncated.chars().count(), MAX_ERROR_LENGTH);
+        assert!(truncated.ends_with('…'));
+
+        assert_eq!(pick_color_for_name("Alpha"), pick_color_for_name("Alpha"));
+        assert_eq!(severity_color(1), "#ef4444");
+        assert_eq!(severity_color(99), "#3b82f6");
+        assert_eq!(severity_color(0), "#3b82f6");
+        assert_eq!(
+            serialize_dropdown_options(&[" A ".into(), "".into(), "B".into()]),
+            "A\nB"
+        );
+        assert!(is_same_name("  Ops  Team ", "ops team"));
+        assert!(!is_same_name("   ", "ops"));
+        let mut obj_row = PgRow::new();
+        obj_row.insert("_id".into(), json!({ "value": "wrapped-1" }));
+        assert_eq!(id_of(&obj_row, "_id").as_deref(), Some("wrapped-1"));
+        obj_row.insert("num".into(), json!(42));
+        assert_eq!(id_of(&obj_row, "num"), None);
+    }
+
+    #[tokio::test]
+    async fn live_pg_apply_creates_all_twelve_resource_kinds_handles_resume_and_cancel(
+    ) -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let mut hooks = PgHookRegistry::new();
+        register_model_hooks(
+            &mut hooks,
+            &ModelHookDeps::default().with_postgres(pool.clone()),
+        )?;
+        register_incident_hooks(
+            &mut hooks,
+            &IncidentsHookDeps::new(false).with_postgres(pool.clone()),
+        )?;
+        hooks.register_additional(
+            "TeamMember",
+            Arc::new(TestTeamMemberInviteHook { pool: pool.clone() }),
+        )?;
+        hooks.register_additional("Team", Arc::new(DuplicateNameTeamHook))?;
+
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                ..PgServiceConfig::default()
+            },
+        );
+
+        let project_id = Uuid::new_v4();
+        let owner_user_id = Uuid::new_v4();
+        let already_user_id = Uuid::new_v4();
+        let invite_team_id = Uuid::new_v4();
+        let run_id = Uuid::new_v4();
+        let other_run_id = Uuid::new_v4();
+        let online_status_id = Uuid::new_v4();
+        let offline_status_id = Uuid::new_v4();
+        let seed_inc_sev_id = Uuid::new_v4();
+        let seed_alert_sev_1 = Uuid::new_v4();
+        let seed_alert_sev_2 = Uuid::new_v4();
+        let now = Utc::now();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'Import Co', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("imp-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        for (uid, name, email) in [
+            (owner_user_id, "Owner", "owner@acme.test"),
+            (already_user_id, "Already", "already@acme.test"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug")
+                   VALUES ($1, 1, $2, $3, $4)"#,
+            )
+            .bind(uid)
+            .bind(name)
+            .bind(email)
+            .bind(format!("u-{}", uid.simple()))
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, 'Members', 'members')"#,
+        )
+        .bind(invite_team_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        for uid in [owner_user_id, already_user_id] {
+            sqlx::query(
+                r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+                   VALUES ($1, 1, $2, $3, $4, TRUE)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(invite_team_id)
+            .bind(uid)
+            .execute(&pool)
+            .await?;
+        }
+        for (ms_id, name, online, offline, prio) in [
+            (online_status_id, "Operational", true, false, 1_i32),
+            (offline_status_id, "Offline", false, true, 2_i32),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "isOperationalState", "isOfflineState", "priority")
+                   VALUES ($1, 1, $2, $3, $4, '#00ff00', $5, $6, $7)"#,
+            )
+            .bind(ms_id)
+            .bind(project_id)
+            .bind(name)
+            .bind(name.to_lowercase())
+            .bind(online)
+            .bind(offline)
+            .bind(prio)
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+               VALUES ($1, 1, $2, 'SEV0', 'sev0', '#ef4444', 1)"#,
+        )
+        .bind(seed_inc_sev_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        for (as_id, name, order) in [
+            (seed_alert_sev_1, "Critical", 1_i32),
+            (seed_alert_sev_2, "Warning", 2_i32),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+                   VALUES ($1, 1, $2, $3, $4, '#ef4444', $5)"#,
+            )
+            .bind(as_id)
+            .bind(project_id)
+            .bind(name)
+            .bind(name.to_lowercase())
+            .bind(order)
+            .execute(&pool)
+            .await?;
+        }
+        for rid in [run_id, other_run_id] {
+            sqlx::query(
+                r#"INSERT INTO "ToolImportRun"
+                       ("_id", "createdAt", "updatedAt", "version", "projectId", "source", "status",
+                        "createdByUserId", "createdByActorType", "createdByActorId")
+                   VALUES ($1, $2, $2, 1, $3, 'IncidentIo', 'Importing', $4, 'User', $4)"#,
+            )
+            .bind(rid)
+            .bind(now)
+            .bind(project_id)
+            .bind(owner_user_id)
+            .execute(&pool)
+            .await?;
+        }
+
+        // Pre-seed ToolImportRecord rows to exercise resume_if_recorded:
+        // 1. Complete record from THIS run (resumed as Created)
+        // 2. Incomplete record from THIS run (reported Failed with StoppedPartWay)
+        // 3. Stale record from ANOTHER run (deleted and re-created fresh)
+        let resumed_role_id = Uuid::new_v4();
+        let stopped_role_id = Uuid::new_v4();
+        let stale_svc_rec_id = Uuid::new_v4();
+        for (rec_rid, kind_s, src_id, rec_id, complete, belongs_to) in [
+            (
+                Uuid::new_v4(),
+                "IncidentRole",
+                "role-resumed",
+                resumed_role_id,
+                true,
+                run_id,
+            ),
+            (
+                Uuid::new_v4(),
+                "IncidentRole",
+                "role-stopped",
+                stopped_role_id,
+                false,
+                run_id,
+            ),
+            (
+                Uuid::new_v4(),
+                "Service",
+                "svc-1",
+                stale_svc_rec_id,
+                true,
+                other_run_id,
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "ToolImportRecord"
+                       ("_id", "createdAt", "updatedAt", "version", "projectId", "source", "kind",
+                        "sourceId", "recordId", "name", "isComplete", "toolImportRunId", "createdByActorType")
+                   VALUES ($1, $2, $2, 1, $3, 'IncidentIo', $4, $5, $6, 'Seed', $7, $8, 'System')"#,
+            )
+            .bind(rec_rid)
+            .bind(now)
+            .bind(project_id)
+            .bind(kind_s)
+            .bind(src_id)
+            .bind(rec_id)
+            .bind(complete)
+            .bind(belongs_to)
+            .execute(&pool)
+            .await?;
+        }
+
+        let mut snapshot =
+            ToolImportSnapshot::empty(ToolImportSource::IncidentIo, now.to_rfc3339());
+        snapshot.people = vec![
+            ImportedPerson {
+                source_id: "p-invite".into(),
+                name: "New Alice".into(),
+                email: Some("new.alice@acme.test".into()),
+                is_active: true,
+                notes: Vec::new(),
+            },
+            ImportedPerson {
+                source_id: "p-noemail".into(),
+                name: "No Mail".into(),
+                email: None,
+                is_active: true,
+                notes: Vec::new(),
+            },
+            ImportedPerson {
+                source_id: "p-already".into(),
+                name: "Already".into(),
+                email: Some("already@acme.test".into()),
+                is_active: true,
+                notes: Vec::new(),
+            },
+            ImportedPerson {
+                source_id: "p-missing-already".into(),
+                name: "Missing Already".into(),
+                email: Some("missing-already@acme.test".into()),
+                is_active: true,
+                notes: Vec::new(),
+            },
+        ];
+        snapshot.teams = vec![ImportedTeam {
+            source_id: "t-taken".into(),
+            name: "Taken Team".into(),
+            description: Some("Renamed automatically".into()),
+            member_source_ids: vec!["p-invite".into(), "p-missing-person".into()],
+            notes: Vec::new(),
+        }];
+        snapshot.services = vec![ImportedService {
+            source_id: "svc-1".into(),
+            name: "Checkout API".into(),
+            description: Some("Handles payments".into()),
+            owner_team_source_ids: vec!["t-taken".into(), "t-nonexistent".into()],
+            is_enabled: Some(true),
+            notes: Vec::new(),
+        }];
+        snapshot.incident_severities = vec![ImportedIncidentSeverity {
+            source_id: "sev-1".into(),
+            name: "SEV1 Imported".into(),
+            description: Some("High impact".into()),
+            order: 2,
+            notes: Vec::new(),
+        }];
+        snapshot.incident_states = vec![ImportedIncidentState {
+            source_id: "st-1".into(),
+            name: "Investigating".into(),
+            description: Some("Active triage".into()),
+            kind: ImportedIncidentStateKind::InProgress,
+            source_category: "triage".into(),
+            order: 2,
+            notes: Vec::new(),
+        }];
+        snapshot.incident_roles = vec![ImportedIncidentRole {
+            source_id: "role-1".into(),
+            name: "Comms Lead".into(),
+            description: Some("Updates customers".into()),
+            kind: ImportedIncidentRoleKind::Custom,
+            notes: Vec::new(),
+        }];
+        snapshot.incident_custom_fields = vec![ImportedIncidentCustomField {
+            source_id: "cf-1".into(),
+            name: "Region".into(),
+            description: Some("Affected region".into()),
+            field_type: Some("Dropdown".into()),
+            options: vec!["US".into(), "EU".into()],
+            is_from_catalog: false,
+            notes: Vec::new(),
+        }];
+        snapshot.schedules = vec![ImportedSchedule {
+            source_id: "sched-1".into(),
+            name: "Primary On-Call".into(),
+            description: Some("Main rotation".into()),
+            timezone: "America/New_York".into(),
+            is_enabled: true,
+            owner_team_source_ids: vec!["t-taken".into()],
+            rotations: vec![
+                ImportedRotation {
+                    key: "rot-1".into(),
+                    name: "Weekday".into(),
+                    starts_at: "2026-01-01T09:00:00Z".into(),
+                    interval_type: "Week".into(),
+                    interval_count: 1,
+                    restriction: Some(ImportedRestriction::Daily {
+                        start_time: "09:00".into(),
+                        end_time: "17:00".into(),
+                    }),
+                    participant_source_ids: vec!["p-invite".into(), "p-ghost".into()],
+                    precedence: Some(1.0),
+                    notes: Vec::new(),
+                },
+                ImportedRotation {
+                    key: "rot-empty".into(),
+                    name: "Empty Shift".into(),
+                    starts_at: "2026-01-01T09:00:00Z".into(),
+                    interval_type: "Day".into(),
+                    interval_count: 1,
+                    restriction: None,
+                    participant_source_ids: vec!["p-ghost".into()],
+                    precedence: None,
+                    notes: Vec::new(),
+                },
+            ],
+            notes: Vec::new(),
+        }];
+        snapshot.policies = vec![
+            ImportedPolicy {
+                source_id: "pol-1".into(),
+                name: "Escalation Alpha".into(),
+                description: Some("Pages primary".into()),
+                owner_team_source_ids: vec!["t-taken".into()],
+                levels: vec![
+                    ImportedPolicyLevel {
+                        escalate_after_minutes: 10.0,
+                        person_source_ids: vec!["p-invite".into(), "p-ghost".into()],
+                        team_source_ids: vec!["t-taken".into(), "t-ghost".into()],
+                        schedule_source_ids: vec!["sched-1".into(), "sched-ghost".into()],
+                    },
+                    ImportedPolicyLevel {
+                        escalate_after_minutes: 20.0,
+                        person_source_ids: vec!["p-ghost".into()],
+                        team_source_ids: Vec::new(),
+                        schedule_source_ids: Vec::new(),
+                    },
+                ],
+                repeat_times: 2,
+                is_unreadable: None,
+                notes: Vec::new(),
+            },
+            ImportedPolicy {
+                source_id: "pol-empty".into(),
+                name: "Unreachable Policy".into(),
+                description: None,
+                owner_team_source_ids: Vec::new(),
+                levels: vec![ImportedPolicyLevel {
+                    escalate_after_minutes: 5.0,
+                    person_source_ids: vec!["p-ghost".into()],
+                    team_source_ids: Vec::new(),
+                    schedule_source_ids: Vec::new(),
+                }],
+                repeat_times: 0,
+                is_unreadable: None,
+                notes: Vec::new(),
+            },
+        ];
+        snapshot.monitors = vec![ImportedMonitor {
+            source_id: "mon-1".into(),
+            name: "Homepage".into(),
+            description: Some("Main site".into()),
+            source_type: "http".into(),
+            monitor_type: Some("Website".into()),
+            destination: Some("https://acme.example.com".into()),
+            interval_seconds: Some(60.0),
+            is_paused: true,
+            ..ImportedMonitor::default()
+        }];
+        snapshot.status_pages = vec![ImportedStatusPage {
+            source_id: "sp-1".into(),
+            name: "Acme Status".into(),
+            description: Some("Public page".into()),
+            page_title: Some("Acme Status".into()),
+            page_description: Some("All systems".into()),
+            is_public: true,
+            history_days: Some(120.0),
+            allows_email_subscribers: Some(true),
+            allows_subscribers_to_choose_resources: Some(true),
+            is_hidden_from_search_engines: Some(true),
+            groups: vec![ImportedStatusPageGroup {
+                key: "g1".into(),
+                name: "Core".into(),
+                description: Some("Core services".into()),
+            }],
+            resources: vec![
+                ImportedStatusPageResource {
+                    key: "r1".into(),
+                    monitor_source_id: "mon-1".into(),
+                    group_key: Some("g1".into()),
+                    display_name: "Web".into(),
+                    display_description: Some("Frontend".into()),
+                    show_uptime_percent: true,
+                    show_status_history_chart: true,
+                },
+                ImportedStatusPageResource {
+                    key: "r-missing".into(),
+                    monitor_source_id: "mon-missing".into(),
+                    group_key: None,
+                    display_name: "Missing Mon".into(),
+                    display_description: None,
+                    show_uptime_percent: false,
+                    show_status_history_chart: false,
+                },
+            ],
+            notes: Vec::new(),
+        }];
+        snapshot.status_page_subscribers = vec![
+            ImportedStatusPageSubscriber {
+                source_id: "sub-1".into(),
+                email: "Fan@Acme.Test".into(),
+                status_page_source_id: "sp-1".into(),
+                resource_keys: vec!["r1".into()],
+                skip_reason: None,
+                notes: Vec::new(),
+            },
+            ImportedStatusPageSubscriber {
+                source_id: "sub-whole".into(),
+                email: "whole@acme.test".into(),
+                status_page_source_id: "sp-1".into(),
+                resource_keys: vec!["r-unknown".into()],
+                skip_reason: None,
+                notes: Vec::new(),
+            },
+            ImportedStatusPageSubscriber {
+                source_id: "sub-bad-email".into(),
+                email: "not-an-email".into(),
+                status_page_source_id: "sp-1".into(),
+                resource_keys: Vec::new(),
+                skip_reason: None,
+                notes: Vec::new(),
+            },
+            ImportedStatusPageSubscriber {
+                source_id: "sub-no-page".into(),
+                email: "orphan@acme.test".into(),
+                status_page_source_id: "sp-missing".into(),
+                resource_keys: Vec::new(),
+                skip_reason: None,
+                notes: Vec::new(),
+            },
+        ];
+
+        let mut skip_item = plan_item(
+            Kind::Service,
+            "svc-skip",
+            "Skipped Svc",
+            ToolImportAction::Skip,
+        );
+        skip_item.reason = Some(note(NoteCode::NotSelected));
+        let mut match_ref_item = plan_item(
+            Kind::Team,
+            "t-dup-match",
+            "Dup Match",
+            ToolImportAction::Match,
+        );
+        match_ref_item.references = vec![item_key(Kind::Team, "t-taken")];
+        let mut already_item = plan_item(
+            Kind::IncidentRole,
+            "role-already",
+            "Already Role",
+            ToolImportAction::AlreadyImported,
+        );
+        already_item.existing_record_id = Some(Uuid::new_v4().to_string());
+        let unselected_item = plan_item(
+            Kind::IncidentRole,
+            "role-unselected",
+            "Unselected Role",
+            ToolImportAction::Create,
+        );
+        let missing_snapshot_item = plan_item(
+            Kind::Team,
+            "t-missing-snap",
+            "Missing In Snapshot",
+            ToolImportAction::Create,
+        );
+
+        let items = vec![
+            plan_item(
+                Kind::Person,
+                "p-invite",
+                "New Alice",
+                ToolImportAction::Invite,
+            ),
+            plan_item(
+                Kind::Person,
+                "p-noemail",
+                "No Mail",
+                ToolImportAction::Invite,
+            ),
+            plan_item(
+                Kind::Person,
+                "p-already",
+                "Already",
+                ToolImportAction::Invite,
+            ),
+            plan_item(
+                Kind::Person,
+                "p-missing-already",
+                "Missing Already",
+                ToolImportAction::Invite,
+            ),
+            plan_item(
+                Kind::Team,
+                "t-taken",
+                "Taken Team",
+                ToolImportAction::Create,
+            ),
+            match_ref_item,
+            missing_snapshot_item,
+            plan_item(
+                Kind::Service,
+                "svc-1",
+                "Checkout API",
+                ToolImportAction::Create,
+            ),
+            skip_item,
+            plan_item(
+                Kind::IncidentSeverity,
+                "sev-1",
+                "SEV1 Imported",
+                ToolImportAction::Create,
+            ),
+            plan_item(
+                Kind::IncidentState,
+                "st-1",
+                "Investigating",
+                ToolImportAction::Create,
+            ),
+            plan_item(
+                Kind::IncidentRole,
+                "role-1",
+                "Comms Lead",
+                ToolImportAction::Create,
+            ),
+            plan_item(
+                Kind::IncidentRole,
+                "role-resumed",
+                "Resumed Role",
+                ToolImportAction::Create,
+            ),
+            plan_item(
+                Kind::IncidentRole,
+                "role-stopped",
+                "Stopped Role",
+                ToolImportAction::Create,
+            ),
+            already_item,
+            unselected_item.clone(),
+            plan_item(
+                Kind::IncidentCustomField,
+                "cf-1",
+                "Region",
+                ToolImportAction::Create,
+            ),
+            plan_item(
+                Kind::OnCallSchedule,
+                "sched-1",
+                "Primary On-Call",
+                ToolImportAction::Create,
+            ),
+            plan_item(
+                Kind::OnCallPolicy,
+                "pol-1",
+                "Escalation Alpha",
+                ToolImportAction::Create,
+            ),
+            plan_item(
+                Kind::OnCallPolicy,
+                "pol-empty",
+                "Unreachable Policy",
+                ToolImportAction::Create,
+            ),
+            plan_item(Kind::Monitor, "mon-1", "Homepage", ToolImportAction::Create),
+            plan_item(
+                Kind::StatusPage,
+                "sp-1",
+                "Acme Status",
+                ToolImportAction::Create,
+            ),
+            plan_item(
+                Kind::StatusPageSubscriber,
+                "sub-1",
+                "Fan@Acme.Test",
+                ToolImportAction::Create,
+            ),
+            plan_item(
+                Kind::StatusPageSubscriber,
+                "sub-whole",
+                "whole@acme.test",
+                ToolImportAction::Create,
+            ),
+            plan_item(
+                Kind::StatusPageSubscriber,
+                "sub-bad-email",
+                "not-an-email",
+                ToolImportAction::Create,
+            ),
+            plan_item(
+                Kind::StatusPageSubscriber,
+                "sub-no-page",
+                "orphan@acme.test",
+                ToolImportAction::Create,
+            ),
+        ];
+        let selected_keys: HashSet<String> = items
+            .iter()
+            .filter(|i| i.key != unselected_item.key && i.is_selectable)
+            .map(|i| i.key.clone())
+            .collect();
+        let plan = ToolImportPlan {
+            source: ToolImportSource::IncidentIo,
+            account_name: Some("Acme".into()),
+            read_at: now.to_rfc3339(),
+            items,
+            invite_teams: Vec::new(),
+            default_invite_team_id: None,
+            notes: Vec::new(),
+        };
+
+        let mut props =
+            InteractionProps::for_user(owner_user_id.to_string(), Some(project_id.to_string()));
+        props.current_plan = Some(PlanType::Enterprise);
+        props.user_tenant_access_permission.insert(
+            project_id.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+
+        let input_debug = ApplyInput {
+            service: &service,
+            pool: &pool,
+            props: props.clone(),
+            project_id: project_id.to_string(),
+            run_id: run_id.to_string(),
+            source: ToolImportSource::IncidentIo,
+            snapshot: &snapshot,
+            plan: &plan,
+            selected_keys: selected_keys.clone(),
+            invite_team_id: Some(invite_team_id.to_string()),
+            is_limited_to_one_level_per_policy: false,
+            subscribers_consent: true,
+            can_let_subscribers_choose_resources: true,
+            can_create_status_page_groups: true,
+            now,
+            progress: None,
+        };
+        assert!(format!("{input_debug:?}").contains("ApplyInput"));
+
+        let report = apply(input_debug)
+            .await
+            .map_err(|stop| format!("apply failed: {stop:?}"))?;
+
+        let outcome_of = |k: Kind, sid: &str| -> Option<ToolImportOutcome> {
+            report
+                .items
+                .iter()
+                .find(|i| i.kind == k && i.source_id == sid)
+                .map(|i| i.outcome)
+        };
+        assert_eq!(
+            outcome_of(Kind::Person, "p-invite"),
+            Some(ToolImportOutcome::Invited)
+        );
+        assert_eq!(
+            outcome_of(Kind::Person, "p-noemail"),
+            Some(ToolImportOutcome::Skipped)
+        );
+        assert_eq!(
+            outcome_of(Kind::Person, "p-already"),
+            Some(ToolImportOutcome::Matched)
+        );
+        assert_eq!(
+            outcome_of(Kind::Person, "p-missing-already"),
+            Some(ToolImportOutcome::Failed)
+        );
+        assert_eq!(
+            outcome_of(Kind::Team, "t-taken"),
+            Some(ToolImportOutcome::Created)
+        );
+        assert_eq!(
+            outcome_of(Kind::Team, "t-dup-match"),
+            Some(ToolImportOutcome::Matched)
+        );
+        assert_eq!(
+            outcome_of(Kind::Team, "t-missing-snap"),
+            Some(ToolImportOutcome::Failed)
+        );
+        assert_eq!(
+            outcome_of(Kind::Service, "svc-1"),
+            Some(ToolImportOutcome::Created)
+        );
+        assert_eq!(
+            outcome_of(Kind::Service, "svc-skip"),
+            Some(ToolImportOutcome::Skipped)
+        );
+        assert_eq!(
+            outcome_of(Kind::IncidentSeverity, "sev-1"),
+            Some(ToolImportOutcome::Created)
+        );
+        assert_eq!(
+            outcome_of(Kind::IncidentState, "st-1"),
+            Some(ToolImportOutcome::Created)
+        );
+        assert_eq!(
+            outcome_of(Kind::IncidentRole, "role-1"),
+            Some(ToolImportOutcome::Created)
+        );
+        assert_eq!(
+            outcome_of(Kind::IncidentRole, "role-resumed"),
+            Some(ToolImportOutcome::Created)
+        );
+        assert_eq!(
+            outcome_of(Kind::IncidentRole, "role-stopped"),
+            Some(ToolImportOutcome::Failed)
+        );
+        assert_eq!(
+            outcome_of(Kind::IncidentRole, "role-already"),
+            Some(ToolImportOutcome::AlreadyImported)
+        );
+        assert_eq!(
+            outcome_of(Kind::IncidentRole, "role-unselected"),
+            Some(ToolImportOutcome::Skipped)
+        );
+        assert_eq!(
+            outcome_of(Kind::IncidentCustomField, "cf-1"),
+            Some(ToolImportOutcome::Created)
+        );
+        assert_eq!(
+            outcome_of(Kind::OnCallSchedule, "sched-1"),
+            Some(ToolImportOutcome::Created)
+        );
+        assert_eq!(
+            outcome_of(Kind::OnCallPolicy, "pol-1"),
+            Some(ToolImportOutcome::Created)
+        );
+        assert_eq!(
+            outcome_of(Kind::OnCallPolicy, "pol-empty"),
+            Some(ToolImportOutcome::Skipped)
+        );
+        assert_eq!(
+            outcome_of(Kind::Monitor, "mon-1"),
+            Some(ToolImportOutcome::Created)
+        );
+        assert_eq!(
+            outcome_of(Kind::StatusPage, "sp-1"),
+            Some(ToolImportOutcome::Created)
+        );
+        assert_eq!(
+            outcome_of(Kind::StatusPageSubscriber, "sub-1"),
+            Some(ToolImportOutcome::Created)
+        );
+        assert_eq!(
+            outcome_of(Kind::StatusPageSubscriber, "sub-whole"),
+            Some(ToolImportOutcome::Created)
+        );
+        assert_eq!(
+            outcome_of(Kind::StatusPageSubscriber, "sub-bad-email"),
+            Some(ToolImportOutcome::Failed)
+        );
+        assert_eq!(
+            outcome_of(Kind::StatusPageSubscriber, "sub-no-page"),
+            Some(ToolImportOutcome::Skipped)
+        );
+
+        // Verify Team "Taken Team" was numbered to "Taken Team 2"
+        let team_item = report
+            .items
+            .iter()
+            .find(|i| i.kind == Kind::Team && i.source_id == "t-taken")
+            .ok_or("team item")?;
+        assert!(team_item
+            .notes
+            .iter()
+            .any(|n| n.code == NoteCode::NameNumbered));
+
+        // Exercise: no subscribers_consent skips subscriber, no invite_team_id skips person, and cancellation via ApplyProgress!
+        let tiny_plan = ToolImportPlan {
+            source: ToolImportSource::IncidentIo,
+            account_name: None,
+            read_at: now.to_rfc3339(),
+            items: vec![
+                plan_item(
+                    Kind::Person,
+                    "p-invite",
+                    "New Alice",
+                    ToolImportAction::Invite,
+                ),
+                plan_item(
+                    Kind::StatusPageSubscriber,
+                    "sub-1",
+                    "Fan@Acme.Test",
+                    ToolImportAction::Create,
+                ),
+            ],
+            invite_teams: Vec::new(),
+            default_invite_team_id: None,
+            notes: Vec::new(),
+        };
+        let tiny_sel: HashSet<String> = tiny_plan.items.iter().map(|i| i.key.clone()).collect();
+        let no_consent_report = apply(ApplyInput {
+            service: &service,
+            pool: &pool,
+            props: props.clone(),
+            project_id: project_id.to_string(),
+            run_id: other_run_id.to_string(),
+            source: ToolImportSource::IncidentIo,
+            snapshot: &snapshot,
+            plan: &tiny_plan,
+            selected_keys: tiny_sel.clone(),
+            invite_team_id: None,
+            is_limited_to_one_level_per_policy: true,
+            subscribers_consent: false,
+            can_let_subscribers_choose_resources: false,
+            can_create_status_page_groups: false,
+            now,
+            progress: None,
+        })
+        .await
+        .map_err(|stop| format!("no consent apply failed: {stop:?}"))?;
+        assert!(no_consent_report
+            .items
+            .iter()
+            .all(|i| i.outcome == ToolImportOutcome::Skipped));
+
+        let stopper = CountingProgress {
+            stop_after: 0,
+            calls: AtomicUsize::new(0),
+        };
+        let stopped = apply(ApplyInput {
+            service: &service,
+            pool: &pool,
+            props,
+            project_id: project_id.to_string(),
+            run_id: other_run_id.to_string(),
+            source: ToolImportSource::IncidentIo,
+            snapshot: &snapshot,
+            plan: &tiny_plan,
+            selected_keys: tiny_sel,
+            invite_team_id: None,
+            is_limited_to_one_level_per_policy: false,
+            subscribers_consent: false,
+            can_let_subscribers_choose_resources: false,
+            can_create_status_page_groups: false,
+            now,
+            progress: Some(&stopper),
+        })
+        .await;
+        assert_eq!(stopped, Err(ApplyStop::Stopped));
+        Ok(())
     }
 }

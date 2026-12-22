@@ -713,3 +713,411 @@ pub(super) async fn dashboard_home_overview(
 
     Ok(Json(Value::Object(out)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build_router;
+    use crate::caller::PlatformAuth;
+    use crate::state::{
+        InMemoryPlatformStore, ScheduledMaintenanceRecord, SecurityCaseRecord, SliType,
+        SloMultiMonitorMode, SloRecord, SloWindowType,
+    };
+    use axum::body::Body;
+    use axum::http::{header, Method, Request, StatusCode};
+    use http_body_util::BodyExt;
+    use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+    use ou_db_pg::props::{PlanType, UserPermission, UserTenantAccessPermission};
+    use std::collections::BTreeMap;
+    use tower::ServiceExt;
+    use uuid::Uuid;
+
+    type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+    #[test]
+    fn home_overview_list_and_owners_parsers_validate_inputs() {
+        let mut unknown = Vec::new();
+        let parsed = read_home_overview_string_list(
+            &json!({ "parts": ["ongoingMaintenance", "bogus", 42] })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            "parts",
+            &["slosNeedingAttention", "ongoingMaintenance"],
+            &mut unknown,
+        );
+        assert_eq!(parsed, vec!["ongoingMaintenance"]);
+        assert_eq!(unknown.len(), 2);
+
+        let mut bad_type = Vec::new();
+        assert!(read_home_overview_string_list(
+            &json!({ "parts": "not-an-array" })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            "parts",
+            &["ongoingMaintenance"],
+            &mut bad_type,
+        )
+        .is_empty());
+        assert_eq!(bad_type.len(), 1);
+
+        assert!(read_home_overview_owners(None).is_ok());
+        assert!(read_home_overview_owners(Some(&Value::Null)).is_ok());
+        assert!(read_home_overview_owners(Some(&json!("bad"))).is_err());
+        assert!(read_home_overview_owners(Some(&json!({ "_type": "Other" }))).is_err());
+        assert!(
+            read_home_overview_owners(Some(&json!({ "_type": "OwnedBy", "match": "Bad" })))
+                .is_err()
+        );
+        let ok_owner = read_home_overview_owners(Some(&json!({
+            "_type": "OwnedBy", "match": "AnyOf", "userIds": ["u1"]
+        })));
+        assert!(ok_owner.is_ok());
+        let q = with_owners_query(Map::new(), ok_owner.ok().flatten().as_ref());
+        assert!(q.contains_key("owners"));
+    }
+
+    #[tokio::test]
+    async fn in_memory_home_overview_returns_ongoing_maintenance_slos_totals_and_cases(
+    ) -> TestResult {
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let mem = Arc::new(InMemoryPlatformStore::new());
+        mem.seed_scheduled_maintenance(ScheduledMaintenanceRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: project_id.to_string(),
+            title: "DB Maintenance".into(),
+            description: "Upgrade".into(),
+            current_state_name: "Ongoing".into(),
+            starts_at: Utc::now(),
+            ends_at: Utc::now() + chrono::Duration::hours(1),
+            status_page_ids: Vec::new(),
+            is_visible_on_status_page: true,
+            publish_on_status_page_at: None,
+            updated_at: Utc::now(),
+        });
+        mem.seed_slo(SloRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: project_id.to_string(),
+            name: "Checkout SLO".into(),
+            target_percentage: 99.9,
+            window_type: SloWindowType::Rolling,
+            window_days: Some(30),
+            timezone: Some("UTC".into()),
+            multi_monitor_mode: SloMultiMonitorMode::AnyDown,
+            monitor_ids: Vec::new(),
+            monitor_names: BTreeMap::new(),
+            downtime_status_ids: Vec::new(),
+            monitor_timelines: Vec::new(),
+            monitor_first_measured_at: BTreeMap::new(),
+            event_buckets: Vec::new(),
+            metric_query_config: None,
+            status: SloStatus::AtRisk,
+            sli_type: SliType::MonitorUptime,
+            at_risk_threshold_percentage: 25.0,
+            active_policy_tier_id: None,
+            active_policy_tier_name: None,
+            deployments_allowed: true,
+            deployments_frozen_at: None,
+        });
+        crate::state::PlatformStore::upsert_security_case(
+            mem.as_ref(),
+            SecurityCaseRecord {
+                id: Uuid::new_v4().to_string(),
+                project_id: project_id.to_string(),
+                title: "Suspicious Login".into(),
+                status: "Open".into(),
+                severity: "High".into(),
+                declared_incident_id: None,
+                ai_triage_status: "Idle".into(),
+                ai_response_status: "Idle".into(),
+                ai_response_actions: BTreeMap::new(),
+                evidence_files: BTreeMap::new(),
+                attached_events: Vec::new(),
+            },
+        )
+        .await?;
+
+        let resolver = Arc::new(InMemoryAuthResolver::default());
+        resolver.add_project(ProjectAuthState {
+            project_id: project_id.to_string(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Enterprise),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        resolver.set_user_tenant_permissions(
+            user_id.to_string(),
+            project_id.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        let tok = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: user_id.to_string(),
+            session_id: None,
+            is_master_admin: false,
+            exp: None,
+        })?;
+        let base = PlatformDomainState::in_memory();
+        let state = Arc::new(PlatformDomainState {
+            store: Arc::clone(&mem) as Arc<dyn crate::state::PlatformStore>,
+            ..base
+        });
+        let app = build_router(state, PlatformAuth::new(resolver as Arc<dyn AuthResolver>));
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/dashboard/home-overview")
+            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+            .header("tenantid", project_id.to_string())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "parts": ["ongoingMaintenance", "slosNeedingAttention", "activeIncidents"],
+                    "totals": ["totalSlos", "totalMonitors"],
+                    "signals": ["openSecurityCases", "openDataObservabilityIssues"]
+                })
+                .to_string(),
+            ))?;
+        let resp = app.oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(&resp.into_body().collect().await?.to_bytes())?;
+        assert_eq!(body["ongoingMaintenance"]["count"], json!(1));
+        assert_eq!(body["slosNeedingAttention"]["count"], json!(1));
+        assert_eq!(body["totalSlos"], json!(1));
+        assert_eq!(body["openSecurityCases"]["count"], json!(1));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_pg_home_overview_covers_alerts_incidents_monitors_and_error_guards(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let alert_state_id = Uuid::new_v4();
+        let alert_sev_id = Uuid::new_v4();
+        let alert_id = Uuid::new_v4();
+        let inc_state_id = Uuid::new_v4();
+        let inc_sev_id = Uuid::new_v4();
+        let inc_id = Uuid::new_v4();
+        let mon_status_down_id = Uuid::new_v4();
+        let mon_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'Home Live', $2, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("home-live-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "isResolvedState", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Triggered', '#ff0000', 1, true, false, NOW(), NOW())"#,
+        )
+        .bind(alert_state_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Critical', $3, '#ff0000', 1, NOW(), NOW())"#,
+        )
+        .bind(alert_sev_id)
+        .bind(project_id)
+        .bind(format!("crit-{}", alert_sev_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title", "currentAlertStateId", "alertSeverityId", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'CPU Spike', $3, $4, NOW(), NOW())"#,
+        )
+        .bind(alert_id)
+        .bind(project_id)
+        .bind(alert_state_id)
+        .bind(alert_sev_id)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isResolvedState", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Investigating', $3, '#ff0000', 1, true, false, NOW(), NOW())"#,
+        )
+        .bind(inc_state_id)
+        .bind(project_id)
+        .bind(format!("inv-{}", inc_state_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Sev1', $3, '#ff0000', 1, NOW(), NOW())"#,
+        )
+        .bind(inc_sev_id)
+        .bind(project_id)
+        .bind(format!("sev1-{}", inc_sev_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "declaredAt", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Checkout Down', $3, $4, $5, NOW(), NOW(), NOW())"#,
+        )
+        .bind(inc_id)
+        .bind(project_id)
+        .bind(format!("inc-{}", inc_id.simple()))
+        .bind(inc_state_id)
+        .bind(inc_sev_id)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState", "isOfflineState", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Offline', $3, '#ff0000', 5, false, true, NOW(), NOW())"#,
+        )
+        .bind(mon_status_down_id)
+        .bind(project_id)
+        .bind(format!("off-{}", mon_status_down_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'API Monitor', $3, 'Website', $4, NOW(), NOW())"#,
+        )
+        .bind(mon_id)
+        .bind(project_id)
+        .bind(format!("mon-{}", mon_id.simple()))
+        .bind(mon_status_down_id)
+        .execute(&pool)
+        .await?;
+
+        let cfg = crate::state::PlatformConfig::default();
+        let pg_store = Arc::new(crate::pg_store::PgPlatformStore::new(pool.clone(), &cfg));
+        let in_mem = PlatformDomainState::in_memory();
+        let state = Arc::new(PlatformDomainState::with_components(
+            cfg,
+            pg_store,
+            in_mem.data_source_executor.clone(),
+            in_mem.oauth_provider.clone(),
+            in_mem.health_probe.clone(),
+        ));
+
+        let resolver = Arc::new(InMemoryAuthResolver::default());
+        resolver.add_project(ProjectAuthState {
+            project_id: project_id.to_string(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Enterprise),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        resolver.set_user_tenant_permissions(
+            user_id.to_string(),
+            project_id.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        let tok = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: user_id.to_string(),
+            session_id: None,
+            is_master_admin: false,
+            exp: None,
+        })?;
+        let app = build_router(state, PlatformAuth::new(resolver as Arc<dyn AuthResolver>));
+
+        // 1. Unknown part rejected with 400
+        let bad_req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/dashboard/home-overview")
+            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+            .header("tenantid", project_id.to_string())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "parts": ["doesNotExist"] }).to_string()))?;
+        let bad_resp = app.clone().oneshot(bad_req).await?;
+        assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+
+        // 2. Missing tenantid rejected with 400
+        let no_tenant_req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/dashboard/home-overview")
+            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "parts": ["activeAlerts"] }).to_string()))?;
+        let no_tenant_resp = app.clone().oneshot(no_tenant_req).await?;
+        assert_eq!(no_tenant_resp.status(), StatusCode::BAD_REQUEST);
+
+        // 3. Valid live PG request reading activeIncidents, activeAlerts, notOperationalMonitors, totals, and signals
+        let ok_req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/dashboard/home-overview")
+            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+            .header("tenantid", project_id.to_string())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "parts": ["activeIncidents", "activeAlerts", "notOperationalMonitors", "ongoingMaintenance", "slosNeedingAttention"],
+                    "totals": ["totalMonitors", "totalSlos"],
+                    "signals": ["openSecurityCases", "openDataObservabilityIssues"]
+                })
+                .to_string(),
+            ))?;
+        let ok_resp = app.oneshot(ok_req).await?;
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(&ok_resp.into_body().collect().await?.to_bytes())?;
+        assert_eq!(body["activeIncidents"]["count"], json!(1));
+        assert_eq!(body["activeAlerts"]["count"], json!(1));
+        assert_eq!(body["notOperationalMonitors"]["count"], json!(1));
+        assert_eq!(body["totalMonitors"], json!(1));
+
+        // Cleanup
+        let _ = sqlx::query(r#"DELETE FROM "Monitor" WHERE "_id" = $1"#)
+            .bind(mon_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "MonitorStatus" WHERE "_id" = $1"#)
+            .bind(mon_status_down_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "Incident" WHERE "_id" = $1"#)
+            .bind(inc_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "IncidentSeverity" WHERE "_id" = $1"#)
+            .bind(inc_sev_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "IncidentState" WHERE "_id" = $1"#)
+            .bind(inc_state_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "Alert" WHERE "_id" = $1"#)
+            .bind(alert_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "AlertSeverity" WHERE "_id" = $1"#)
+            .bind(alert_sev_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "AlertState" WHERE "_id" = $1"#)
+            .bind(alert_state_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM "Project" WHERE "_id" = $1"#)
+            .bind(project_id)
+            .execute(&pool)
+            .await;
+        Ok(())
+    }
+}

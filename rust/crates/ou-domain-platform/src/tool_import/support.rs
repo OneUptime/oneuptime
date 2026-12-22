@@ -522,6 +522,7 @@ pub fn encode_component(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tool_import::http::{CatalogTransport, HttpError, RealPacer};
     use serde_json::json;
 
     #[test]
@@ -542,5 +543,120 @@ mod tests {
             Some("2026-01-05T08:00:00.000Z".into())
         );
         assert_eq!(encode_component("a b/c"), "a%20b%2Fc");
+
+        // create_client across all 7 AuthorizationScheme variants + validation errors
+        let ctx = ReadContext {
+            transport: Arc::new(CatalogTransport::new(Vec::new())),
+            pacer: Arc::new(RealPacer),
+            max_requests: 10,
+            deadline_at_ms: i64::MAX,
+            request_timeout_ms: 5_000,
+            progress: None,
+            imported_subscriber_ids: None,
+        };
+        let mk_settings = |source: ToolImportSource,
+                           region: &str,
+                           api_key: &str,
+                           api_key_id: Option<&str>,
+                           api_url: Option<&str>| ReadSettings {
+            source,
+            region: region.into(),
+            credentials: ToolImportCredentials {
+                api_key: api_key.into(),
+                api_key_id: api_key_id.map(str::to_string),
+                api_url: api_url.map(str::to_string),
+            },
+        };
+
+        assert!(create_client(
+            &mk_settings(ToolImportSource::OpsGenie, "INVALID", "k", None, None),
+            &ctx
+        )
+        .is_err());
+        assert!(create_client(
+            &mk_settings(ToolImportSource::GrafanaOnCall, "", "k", None, None),
+            &ctx
+        )
+        .is_err());
+        assert!(create_client(
+            &mk_settings(ToolImportSource::OpsGenie, "US", "   ", None, None),
+            &ctx
+        )
+        .is_err());
+        assert!(create_client(
+            &mk_settings(ToolImportSource::SplunkOnCall, "", "k", None, None),
+            &ctx
+        )
+        .is_err());
+        assert!(create_client(
+            &mk_settings(ToolImportSource::UptimeKuma, "", "k", None, None),
+            &ctx
+        )
+        .is_err());
+
+        assert!(create_client(
+            &mk_settings(ToolImportSource::OpsGenie, "US", "og-key", None, None),
+            &ctx
+        )
+        .is_ok());
+        assert!(create_client(
+            &mk_settings(ToolImportSource::PagerDuty, "US", "pd-key", None, None),
+            &ctx
+        )
+        .is_ok());
+        assert!(create_client(
+            &mk_settings(
+                ToolImportSource::GrafanaOnCall,
+                "",
+                "gf-key",
+                None,
+                Some("https://oncall.example.com/api/v1")
+            ),
+            &ctx
+        )
+        .is_ok());
+        assert!(create_client(
+            &mk_settings(
+                ToolImportSource::AtlassianStatuspage,
+                "",
+                "at-key",
+                None,
+                None
+            ),
+            &ctx
+        )
+        .is_ok());
+        assert!(create_client(
+            &mk_settings(ToolImportSource::BetterStack, "", "bs-key", None, None),
+            &ctx
+        )
+        .is_ok());
+        assert!(create_client(
+            &mk_settings(
+                ToolImportSource::SplunkOnCall,
+                "",
+                "vo-key",
+                Some("vo-id"),
+                None
+            ),
+            &ctx
+        )
+        .is_ok());
+
+        // to_fatal_read_error for unauthorized vs passthrough
+        let unauth = ReadError::Http(HttpError {
+            kind: HttpErrorKind::Unauthorized,
+            status: Some(401),
+            message: "401".into(),
+        });
+        assert!(matches!(
+            to_fatal_read_error(unauth, "Opsgenie", "Check key."),
+            ReadError::Read(msg) if msg.contains("Opsgenie")
+        ));
+        let other = ReadError::Read("timeout".into());
+        assert!(matches!(
+            to_fatal_read_error(other, "Opsgenie", "Check key."),
+            ReadError::Read(msg) if msg == "timeout"
+        ));
     }
 }

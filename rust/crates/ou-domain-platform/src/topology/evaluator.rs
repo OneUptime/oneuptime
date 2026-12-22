@@ -1154,3 +1154,396 @@ pub fn evaluate_entity_all_time_connections(
         "isScanLimited": is_scan_limited,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_item(
+        id: &str,
+        project_id: &str,
+        key: &str,
+        entity_type: &str,
+        name: &str,
+        archived: bool,
+        now: DateTime<Utc>,
+    ) -> TopologyInventoryItemRecord {
+        TopologyInventoryItemRecord {
+            id: id.into(),
+            project_id: project_id.into(),
+            entity_key: key.into(),
+            entity_type: entity_type.into(),
+            display_name: Some(name.into()),
+            source: "discovered".into(),
+            first_seen_at: Some(now - chrono::Duration::hours(2)),
+            last_seen_at: Some(now),
+            resource_type: Some("Service".into()),
+            resource_id: Some(id.into()),
+            identifying_attributes: None,
+            descriptive_attributes: None,
+            is_archived: archived,
+            created_at: now - chrono::Duration::hours(2),
+        }
+    }
+
+    #[test]
+    fn in_memory_topology_evaluator_covers_service_map_infra_collections_and_entity_drawers() {
+        let now = Utc::now();
+        let range_start = now - chrono::Duration::hours(24);
+        let pid = "proj-eval";
+        let mut items = vec![
+            mk_item("i1", pid, "svc:api", "service", "api", false, now),
+            mk_item("i2", pid, "svc:worker", "service", "worker", false, now),
+            mk_item("i3", pid, "db:pg", "database", "orders-pg", false, now),
+            mk_item("i4", pid, "k8s:cl", "k8s.cluster", "prod", false, now),
+            mk_item("i5", pid, "k8s:n1", "k8s.node", "node-1", false, now),
+            mk_item("i6", pid, "k8s:p1", "k8s.pod", "api-pod", false, now),
+            // Duplicate key with archived record to exercise all-time tie-breaking
+            mk_item("i7", pid, "svc:api", "service", "api-old", true, now),
+            mk_item("i8", pid, "s3:b1", "s3.bucket", "audit-logs", false, now),
+            mk_item("i9", pid, "s3:b2", "s3.bucket", "billing-logs", false, now),
+        ];
+        // Inactive item
+        let mut old_bucket = mk_item("i10", pid, "s3:b3", "s3.bucket", "old-logs", false, now);
+        old_bucket.last_seen_at = Some(now - chrono::Duration::days(10));
+        items.push(old_bucket);
+
+        let rels = vec![
+            TopologyInventoryRelationshipRecord {
+                id: "r1".into(),
+                project_id: pid.into(),
+                from_entity_key: "svc:api".into(),
+                to_entity_key: "svc:worker".into(),
+                relationship_type: "depends-on".into(),
+                call_count: Some(50),
+                error_count: Some(1),
+                avg_duration_ms: Some(12),
+                last_seen_at: Some(now),
+                created_at: now,
+            },
+            TopologyInventoryRelationshipRecord {
+                id: "r2".into(),
+                project_id: pid.into(),
+                from_entity_key: "svc:api".into(),
+                to_entity_key: "db:pg".into(),
+                relationship_type: "depends-on".into(),
+                call_count: Some(10),
+                error_count: Some(0),
+                avg_duration_ms: Some(3),
+                last_seen_at: Some(now),
+                created_at: now,
+            },
+            TopologyInventoryRelationshipRecord {
+                id: "r3".into(),
+                project_id: pid.into(),
+                from_entity_key: "svc:api".into(),
+                to_entity_key: "k8s:p1".into(),
+                relationship_type: "runs-on".into(),
+                call_count: None,
+                error_count: None,
+                avg_duration_ms: None,
+                last_seen_at: Some(now),
+                created_at: now,
+            },
+            TopologyInventoryRelationshipRecord {
+                id: "r4".into(),
+                project_id: pid.into(),
+                from_entity_key: "k8s:p1".into(),
+                to_entity_key: "k8s:n1".into(),
+                relationship_type: "runs-on".into(),
+                call_count: None,
+                error_count: None,
+                avg_duration_ms: None,
+                last_seen_at: Some(now),
+                created_at: now,
+            },
+            TopologyInventoryRelationshipRecord {
+                id: "r5".into(),
+                project_id: pid.into(),
+                from_entity_key: "k8s:n1".into(),
+                to_entity_key: "k8s:cl".into(),
+                relationship_type: "part-of".into(),
+                call_count: None,
+                error_count: None,
+                avg_duration_ms: None,
+                last_seen_at: Some(now),
+                created_at: now,
+            },
+        ];
+
+        let sm = evaluate_service_map(&items, &rels, pid, range_start, now);
+        assert!(sm["entities"].as_array().is_some_and(|a| a.len() >= 2));
+
+        let infra = evaluate_infrastructure(&items, &rels, pid, range_start, now);
+        assert!(infra["nodes"].as_array().is_some_and(|a| !a.is_empty()));
+
+        let page1 = evaluate_collection_page(
+            &items,
+            pid,
+            &TopologyCollectionRequest {
+                range_start,
+                entity_type: "s3.bucket".into(),
+                include_inactive: false,
+                name_terms: vec!["logs".into()],
+                cursor: None,
+                limit: 1,
+            },
+            now,
+        );
+        assert_eq!(page1["items"].as_array().map(Vec::len), Some(1));
+        assert!(page1["nextCursor"].is_object());
+        let page2 = evaluate_collection_page(
+            &items,
+            pid,
+            &TopologyCollectionRequest {
+                range_start,
+                entity_type: "s3.bucket".into(),
+                include_inactive: false,
+                name_terms: vec!["logs".into()],
+                cursor: Some(TopologyCollectionCursor {
+                    name: page1["nextCursor"]["name"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    key: page1["nextCursor"]["key"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                }),
+                limit: 1,
+            },
+            now,
+        );
+        assert_eq!(page2["items"].as_array().map(Vec::len), Some(1));
+
+        let search = evaluate_collection_search(
+            &items,
+            pid,
+            &TopologyCollectionSearchRequest {
+                range_start,
+                include_inactive: true,
+                types: vec![TopologyCollectionSearchType {
+                    entity_type: "s3.bucket".into(),
+                    name_terms: vec!["logs".into()],
+                }],
+            },
+            now,
+        );
+        assert_eq!(search["matches"][0]["entityType"], json!("s3.bucket"));
+        assert_eq!(search["matches"][0]["count"], json!(3));
+
+        let target = TopologyEntityTarget {
+            entity_key: "svc:api".into(),
+            entity_type: Some("service".into()),
+        };
+        let ent = evaluate_entity(
+            &items,
+            &rels,
+            pid,
+            &TopologyEntityRequest {
+                range_start,
+                target: target.clone(),
+            },
+            now,
+        );
+        assert_eq!(ent["entity"]["key"], json!("svc:api"));
+
+        let missing = evaluate_entity(
+            &items,
+            &rels,
+            pid,
+            &TopologyEntityRequest {
+                range_start,
+                target: TopologyEntityTarget {
+                    entity_key: "svc:missing".into(),
+                    entity_type: None,
+                },
+            },
+            now,
+        );
+        assert!(missing["entity"].is_null());
+
+        for section in TopologyConnectionSection::ALL {
+            let ranged = evaluate_entity_connections(
+                &items,
+                &rels,
+                pid,
+                &TopologyEntityConnectionsRequest {
+                    range_start,
+                    target: target.clone(),
+                    page: TopologyConnectionsPage {
+                        section,
+                        offset: 0,
+                        limit: 10,
+                    },
+                },
+                now,
+            );
+            assert_eq!(ranged["section"], json!(section.as_str()));
+
+            let all_time_c = evaluate_entity_all_time_connections(
+                &items,
+                &rels,
+                pid,
+                &TopologyEntityAllTimeConnectionsRequest {
+                    target: target.clone(),
+                    page: TopologyConnectionsPage {
+                        section,
+                        offset: 0,
+                        limit: 10,
+                    },
+                },
+                now,
+            );
+            assert_eq!(all_time_c["section"], json!(section.as_str()));
+        }
+
+        let all_time = evaluate_entity_all_time(&items, &rels, pid, &target, now);
+        assert_eq!(all_time["entity"]["id"], json!("i1"));
+
+        // Duplicate keys (archived vs live winner), inactive parent container, undiscovered
+        // callee & unnamed neighbor, and all 4 connection sections (Calls/CalledBy/RunsOn/Related)
+        let mut rich_items = items.clone();
+        rich_items.push(TopologyInventoryItemRecord {
+            id: "i-dup-archived".into(),
+            project_id: pid.into(),
+            entity_key: "svc:api".into(),
+            entity_type: "service".into(),
+            display_name: Some("Archived API".into()),
+            source: "otel".into(),
+            is_archived: true,
+            first_seen_at: Some(now - chrono::Duration::days(3)),
+            last_seen_at: Some(now - chrono::Duration::days(2)),
+            created_at: now - chrono::Duration::days(3),
+            resource_type: Some("Service".into()),
+            resource_id: Some("r-1".into()),
+            identifying_attributes: Some(Map::from_iter([("k".into(), json!("v"))])),
+            descriptive_attributes: Some(Map::from_iter([("d".into(), json!("v"))])),
+        });
+        rich_items.push(TopologyInventoryItemRecord {
+            id: "i-unnamed".into(),
+            project_id: pid.into(),
+            entity_key: "svc:unnamed".into(),
+            entity_type: "service".into(),
+            display_name: None,
+            source: "otel".into(),
+            is_archived: false,
+            first_seen_at: Some(now - chrono::Duration::hours(1)),
+            last_seen_at: Some(now),
+            created_at: now - chrono::Duration::hours(1),
+            resource_type: None,
+            resource_id: None,
+            identifying_attributes: None,
+            descriptive_attributes: None,
+        });
+        // Inactive node parent + active cluster parent to cover inactive-parent fallback in evaluate_infrastructure
+        rich_items.push(TopologyInventoryItemRecord {
+            id: "i-node-old".into(),
+            project_id: pid.into(),
+            entity_key: "node:old".into(),
+            entity_type: "k8s.node".into(),
+            display_name: Some("old-node".into()),
+            source: "k8s".into(),
+            is_archived: false,
+            first_seen_at: Some(now - chrono::Duration::days(10)),
+            last_seen_at: Some(now - chrono::Duration::days(5)),
+            created_at: now - chrono::Duration::days(10),
+            resource_type: None,
+            resource_id: None,
+            identifying_attributes: None,
+            descriptive_attributes: None,
+        });
+        let mut rich_rels = rels.clone();
+        rich_rels.push(TopologyInventoryRelationshipRecord {
+            id: "r-unnamed".into(),
+            project_id: pid.into(),
+            from_entity_key: "svc:unnamed".into(),
+            to_entity_key: "svc:api".into(),
+            relationship_type: REL_DEPENDS_ON.into(),
+            call_count: Some(5),
+            error_count: Some(0),
+            avg_duration_ms: Some(2),
+            last_seen_at: Some(now),
+            created_at: now,
+        });
+        rich_rels.push(TopologyInventoryRelationshipRecord {
+            id: "r-undisc".into(),
+            project_id: pid.into(),
+            from_entity_key: "svc:api".into(),
+            to_entity_key: "ext:ghost".into(),
+            relationship_type: REL_DEPENDS_ON.into(),
+            call_count: Some(1),
+            error_count: Some(1),
+            avg_duration_ms: Some(9),
+            last_seen_at: Some(now),
+            created_at: now,
+        });
+        rich_rels.push(TopologyInventoryRelationshipRecord {
+            id: "r-related".into(),
+            project_id: pid.into(),
+            from_entity_key: "svc:api".into(),
+            to_entity_key: "cluster:prod".into(),
+            relationship_type: "part-of".into(),
+            call_count: None,
+            error_count: None,
+            avg_duration_ms: None,
+            last_seen_at: Some(now),
+            created_at: now,
+        });
+        rich_rels.push(TopologyInventoryRelationshipRecord {
+            id: "r-pod-oldnode".into(),
+            project_id: pid.into(),
+            from_entity_key: "pod:api-1".into(),
+            to_entity_key: "node:old".into(),
+            relationship_type: "runs-on".into(),
+            call_count: None,
+            error_count: None,
+            avg_duration_ms: None,
+            last_seen_at: Some(now),
+            created_at: now,
+        });
+
+        let rich_infra = evaluate_infrastructure(&rich_items, &rich_rels, pid, range_start, now);
+        assert!(rich_infra["nodes"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty()));
+        assert!(rich_infra["placements"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty()));
+
+        let rich_ent = evaluate_entity(
+            &rich_items,
+            &rich_rels,
+            pid,
+            &TopologyEntityRequest {
+                range_start,
+                target: target.clone(),
+            },
+            now,
+        );
+        assert!(
+            rich_ent["sections"]["calls"]["unknownTotal"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1
+        );
+        assert!(
+            rich_ent["sections"]["calledBy"]["total"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1
+        );
+        assert!(
+            rich_ent["sections"]["runsOn"]["total"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1
+        );
+        assert!(
+            rich_ent["sections"]["related"]["total"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1
+        );
+    }
+}

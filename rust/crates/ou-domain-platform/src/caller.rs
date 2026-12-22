@@ -242,6 +242,46 @@ impl RequestHeaders {
         self.caller()?
             .ok_or_else(|| PlatformError::NotAuthenticated(AUTHENTICATION_REQUIRED.to_string()))
     }
+
+    #[cfg(test)]
+    pub(crate) fn anonymous(headers: HeaderMap) -> Self {
+        let client_ip = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(',').next())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        Self {
+            headers,
+            caller: Ok(Verified {
+                principal: None,
+                props: Arc::new(InteractionProps::public()),
+            }),
+            client_ip,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        headers: HeaderMap,
+        principal: Option<CallerPrincipal>,
+        props: InteractionProps,
+    ) -> Self {
+        let client_ip = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(',').next())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        Self {
+            headers,
+            caller: Ok(Verified {
+                principal,
+                props: Arc::new(props),
+            }),
+            client_ip,
+        }
+    }
 }
 
 impl Deref for RequestHeaders {
