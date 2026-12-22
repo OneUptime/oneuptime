@@ -5456,9 +5456,10 @@ describe("Scripts/Install/ClearPermissionCaches.sh (#12896)", () => {
         "rust/crates/ou-base-api/src/pg_auth/permissions.rs",
       ),
     );
-    const restoreRs = read(
-      path.join(REPO_ROOT, "rust/crates/ou-ops/src/restore.rs"),
-    );
+    const restoreRs = [
+      read(path.join(REPO_ROOT, "rust/crates/ou-ops/src/restore/mod.rs")),
+      read(path.join(REPO_ROOT, "rust/crates/ou-ops/src/restore/steps.rs")),
+    ].join("\n");
     const script = read(CLEAR_CACHES_PATH);
     const global = /format!\("([a-z-]+)-\{user_id\}"\)/.exec(permissions)[1];
     const project = /format!\("([a-z-]+)-\{user_id\}:\{project_id\}"\)/.exec(
