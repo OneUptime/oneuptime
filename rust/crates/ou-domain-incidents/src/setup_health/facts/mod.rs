@@ -1044,6 +1044,7 @@ const ENCRYPTED_EMAIL_COLUMNS: [&str; 7] = [
 async fn read_server_email_row(
     pool: &PgPool,
     secret: &str,
+    previous_secret: Option<&str>,
 ) -> Result<Option<(HashMap<&'static str, Option<String>>, Option<Value>)>, DomainError> {
     let columns: Vec<String> = EMAIL_COLUMNS
         .iter()
@@ -1068,7 +1069,8 @@ async fn read_server_email_row(
         if ENCRYPTED_EMAIL_COLUMNS.contains(&column) {
             value = value.map(|written| {
                 if written.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
-                    ou_crypto::decrypt(&written, secret).unwrap_or_default()
+                    ou_crypto::decrypt_with_rotation(&written, secret, previous_secret)
+                        .unwrap_or_default()
                 } else {
                     written
                 }
@@ -1091,7 +1093,8 @@ pub(crate) async fn read_server_can_send_email(
     if is_billing_enabled {
         return None;
     }
-    let row = match read_server_email_row(pool, secret).await {
+    let previous_secret = env.previous_encryption_secret();
+    let row = match read_server_email_row(pool, secret, previous_secret.as_deref()).await {
         Ok(row) => row,
         Err(error) => {
             tracing::debug!("Setup health could not read what the server can send: {error}");
