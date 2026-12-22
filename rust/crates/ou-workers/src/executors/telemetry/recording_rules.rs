@@ -43,6 +43,18 @@ pub fn parse_and_eval_recording_expression(
     input: &str,
     bindings: &HashMap<String, f64>,
 ) -> Option<f64> {
+    eval_recording_expression_inner(input, Some(bindings))
+}
+
+/// Validates expression syntax and nesting depth without requiring concrete bindings.
+pub(super) fn is_valid_recording_expression(input: &str) -> bool {
+    eval_recording_expression_inner(input, None).is_some()
+}
+
+fn eval_recording_expression_inner(
+    input: &str,
+    bindings: Option<&HashMap<String, f64>>,
+) -> Option<f64> {
     #[derive(Debug, Clone)]
     enum Tok {
         Num(f64),
@@ -123,7 +135,7 @@ pub fn parse_and_eval_recording_expression(
     struct Parser<'a> {
         tokens: &'a [Tok],
         pos: usize,
-        bindings: &'a HashMap<String, f64>,
+        bindings: Option<&'a HashMap<String, f64>>,
     }
 
     impl<'a> Parser<'a> {
@@ -140,16 +152,20 @@ pub fn parse_and_eval_recording_expression(
                     Tok::Plus => {
                         self.pos += 1;
                         let right = self.parse_term(depth)?;
-                        left += right;
+                        if self.bindings.is_some() {
+                            left += right;
+                        }
                     }
                     Tok::Minus => {
                         self.pos += 1;
                         let right = self.parse_term(depth)?;
-                        left -= right;
+                        if self.bindings.is_some() {
+                            left -= right;
+                        }
                     }
                     _ => break,
                 }
-                if !left.is_finite() {
+                if self.bindings.is_some() && !left.is_finite() {
                     return None;
                 }
             }
@@ -165,19 +181,23 @@ pub fn parse_and_eval_recording_expression(
                     Tok::Star => {
                         self.pos += 1;
                         let right = self.parse_factor(depth)?;
-                        left *= right;
+                        if self.bindings.is_some() {
+                            left *= right;
+                        }
                     }
                     Tok::Slash => {
                         self.pos += 1;
                         let right = self.parse_factor(depth)?;
-                        if right == 0.0 || !right.is_finite() {
-                            return None;
+                        if self.bindings.is_some() {
+                            if right == 0.0 || !right.is_finite() {
+                                return None;
+                            }
+                            left /= right;
                         }
-                        left /= right;
                     }
                     _ => break,
                 }
-                if !left.is_finite() {
+                if self.bindings.is_some() && !left.is_finite() {
                     return None;
                 }
             }
@@ -194,7 +214,10 @@ pub fn parse_and_eval_recording_expression(
                     v.is_finite().then_some(v)
                 }
                 Tok::Ident(name) => {
-                    let v = *self.bindings.get(name.as_str())?;
+                    let v = match self.bindings {
+                        Some(map) => *map.get(name.as_str())?,
+                        None => 1.0,
+                    };
                     self.pos += 1;
                     v.is_finite().then_some(v)
                 }
@@ -225,10 +248,141 @@ pub fn parse_and_eval_recording_expression(
         bindings,
     };
     let val = parser.parse_expr(0)?;
-    if parser.pos != tokens.len() || !val.is_finite() {
+    if parser.pos != tokens.len() || (bindings.is_some() && !val.is_finite()) {
         return None;
     }
     Some(val)
+}
+
+/// Unwraps a recording rule `definition` stored either as a JSON object or as a
+/// JSON-stringified object (`FormFieldSchemaType.JSON`, matching Node
+/// `ComputeRecordingRules.ts` / `ComputeTraceRecordingRules.ts`).
+pub(super) fn unwrap_recording_rule_definition(raw: Option<&Value>) -> Result<Value, String> {
+    match raw {
+        Some(v @ Value::Object(_)) => Ok(v.clone()),
+        Some(Value::String(s)) => {
+            let parsed: Value = serde_json::from_str(s)
+                .map_err(|err| format!("unparseable definition JSON string: {err}"))?;
+            if parsed.is_object() {
+                Ok(parsed)
+            } else {
+                Err("definition JSON string did not decode to a JSON object".to_string())
+            }
+        }
+        Some(Value::Null) | None => Err("missing recording rule definition".to_string()),
+        Some(_) => Err("recording rule definition must be a JSON object".to_string()),
+    }
+}
+
+/// Validates and normalizes a recording rule definition before claiming its watermark,
+/// so malformed rules are skipped without advancing `computedUntil`.
+pub(super) fn validate_recording_rule_definition(
+    source: RecordingRuleSource,
+    raw: Option<&Value>,
+) -> Result<Value, String> {
+    let normalized = unwrap_recording_rule_definition(raw)?;
+    match source {
+        RecordingRuleSource::Logs => {
+            let agg_type = normalized
+                .get("aggregationType")
+                .and_then(Value::as_str)
+                .unwrap_or("Count");
+            if !matches!(agg_type, "Count" | "count") {
+                if !matches!(
+                    agg_type,
+                    "Sum" | "Avg" | "Min" | "Max" | "P50" | "P75" | "P90" | "P95" | "P99"
+                ) {
+                    return Err(format!(
+                        "unsupported log recording rule aggregationType: {agg_type}"
+                    ));
+                }
+                let value_attr = normalized
+                    .get("valueAttribute")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| is_safe_attr_key(s));
+                if value_attr.is_none() {
+                    return Err(format!(
+                        "log recording rule aggregationType {agg_type} requires a valid valueAttribute"
+                    ));
+                }
+            }
+        }
+        RecordingRuleSource::Metrics | RecordingRuleSource::Traces => {
+            let sources = normalized
+                .get("sources")
+                .and_then(Value::as_array)
+                .filter(|arr| !arr.is_empty() && arr.iter().any(Value::is_object))
+                .ok_or_else(|| "recording rule definition has no sources".to_string())?;
+            let _ = sources;
+            let expression = normalized
+                .get("expression")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "recording rule definition has no expression".to_string())?;
+            if !is_valid_recording_expression(expression) {
+                return Err(format!(
+                    "recording rule definition has invalid expression \"{expression}\""
+                ));
+            }
+        }
+    }
+    Ok(normalized)
+}
+
+/// Every 1-minute bucket start epoch (seconds) in `[window_start, window_end)`.
+pub(super) fn window_bucket_epochs(
+    window_start: DateTime<Utc>,
+    window_end: DateTime<Utc>,
+) -> Vec<i64> {
+    let start_epoch = (window_start.timestamp() / 60) * 60;
+    let end_epoch = window_end.timestamp();
+    let mut epochs = Vec::new();
+    let mut cur = start_epoch;
+    while cur < end_epoch {
+        epochs.push(cur);
+        cur += 60;
+    }
+    epochs
+}
+
+/// Whether an ungrouped aggregation over zero points evaluates to `0.0` (`#12648`).
+pub(super) fn is_zero_over_no_points(source: RecordingRuleSource, agg_type: &str) -> bool {
+    match source {
+        RecordingRuleSource::Metrics => matches!(agg_type, "Sum" | "sum" | "Count" | "count"),
+        RecordingRuleSource::Traces => matches!(agg_type, "Count" | "ErrorCount"),
+        RecordingRuleSource::Logs => matches!(agg_type, "Count" | "count"),
+    }
+}
+
+/// Builds a derived metric row matching Node's `buildDerivedMetricRow` and
+/// `LogRecordingRuleMetric.buildRows`: `primaryEntityType = "OpenTelemetry"` and
+/// `primaryEntityId` omitted (defaults to `""` in ClickHouse `MetricItemV3`).
+fn build_derived_metric_row(
+    project_id: Uuid,
+    output_name: &str,
+    value: f64,
+    ts: DateTime<Utc>,
+    attrs: Map<String, Value>,
+    unit: Option<&str>,
+    retention_days: i64,
+) -> Value {
+    let mut row = build_gauge_metric_row_full(
+        project_id,
+        output_name,
+        value,
+        ts,
+        attrs,
+        unit,
+        retention_days,
+        project_id,
+        "OpenTelemetry",
+    );
+    if let Some(obj) = row.as_object_mut() {
+        obj.remove("primaryEntityId");
+    }
+    row
 }
 
 pub(super) fn is_safe_attr_key(key: &str) -> bool {
@@ -246,6 +400,11 @@ pub(super) fn ch_metric_agg_expr(agg_type: &str) -> &'static str {
         "Count" | "count" => "toFloat64(count())",
         "Min" | "min" => "toFloat64(min(value))",
         "Max" | "max" => "toFloat64(max(value))",
+        "P50" | "p50" => "toFloat64(quantile(0.5)(value))",
+        "P75" | "p75" => "toFloat64(quantile(0.75)(value))",
+        "P90" | "p90" => "toFloat64(quantile(0.9)(value))",
+        "P95" | "p95" => "toFloat64(quantile(0.95)(value))",
+        "P99" | "p99" => "toFloat64(quantile(0.99)(value))",
         _ => "toFloat64(sum(value))",
     }
 }
@@ -363,6 +522,8 @@ pub(super) async fn evaluate_log_recording_rule(
     window_end: DateTime<Utc>,
     retention_days: i64,
 ) -> Result<(Vec<Value>, Option<String>), String> {
+    let normalized = unwrap_recording_rule_definition(def).ok();
+    let def = normalized.as_ref();
     let agg_type = def
         .and_then(|d| d.get("aggregationType"))
         .and_then(Value::as_str)
@@ -498,7 +659,8 @@ pub(super) async fn evaluate_log_recording_rule(
         .map_err(|e| e.to_string())?;
 
     let mut per_minute_counts: HashMap<i64, usize> = HashMap::new();
-    let mut out = Vec::new();
+    let mut answered_buckets: HashSet<i64> = HashSet::new();
+    let mut out_entries: Vec<(i64, Value)> = Vec::new();
     for row in rows {
         let Some(obj) = row.as_object() else {
             continue;
@@ -517,6 +679,9 @@ pub(super) async fn evaluate_log_recording_rule(
                     .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
             })
             .unwrap_or(f64::NAN);
+        if bucket_epoch > 0 {
+            answered_buckets.insert(bucket_epoch);
+        }
         if !val.is_finite() || bucket_epoch <= 0 {
             continue;
         }
@@ -530,30 +695,62 @@ pub(super) async fn evaluate_log_recording_rule(
             continue;
         };
         let mut attrs = Map::new();
-        attrs.insert(
-            "oneuptime.derived.log_rule_id".to_string(),
-            json!(rule_id.to_string()),
-        );
         for (idx, gk) in group_by.iter().enumerate() {
             let gval = obj
                 .get(&format!("g{idx}"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            attrs.insert(gk.clone(), json!(gval));
+            if !gval.is_empty() {
+                attrs.insert(gk.clone(), json!(gval));
+            }
         }
-        out.push(build_gauge_metric_row_full(
-            project_id,
-            output_name,
-            val,
-            ts,
-            attrs,
-            unit.as_deref(),
-            retention_days,
-            project_id,
-            "Unknown",
+        attrs.insert(
+            "oneuptime.derived.log_rule_id".to_string(),
+            json!(rule_id.to_string()),
+        );
+        out_entries.push((
+            bucket_epoch,
+            build_derived_metric_row(
+                project_id,
+                output_name,
+                val,
+                ts,
+                attrs,
+                unit.as_deref(),
+                retention_days,
+            ),
         ));
     }
 
+    // Ungrouped log Count emits 0 for minutes with no matching logs (#12648).
+    if group_by.is_empty() && is_zero_over_no_points(RecordingRuleSource::Logs, agg_type) {
+        for bucket_epoch in window_bucket_epochs(window_start, window_end) {
+            if !answered_buckets.contains(&bucket_epoch) {
+                if let Some(ts) = DateTime::from_timestamp(bucket_epoch, 0) {
+                    let mut attrs = Map::new();
+                    attrs.insert(
+                        "oneuptime.derived.log_rule_id".to_string(),
+                        json!(rule_id.to_string()),
+                    );
+                    out_entries.push((
+                        bucket_epoch,
+                        build_derived_metric_row(
+                            project_id,
+                            output_name,
+                            0.0,
+                            ts,
+                            attrs,
+                            unit.as_deref(),
+                            retention_days,
+                        ),
+                    ));
+                }
+            }
+        }
+        out_entries.sort_by_key(|(bucket_epoch, _)| *bucket_epoch);
+    }
+
+    let out = out_entries.into_iter().map(|(_, row)| row).collect();
     Ok((out, unit))
 }
 
@@ -569,6 +766,10 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
     window_end: DateTime<Utc>,
     retention_days: i64,
 ) -> Result<(Vec<Value>, Option<String>), String> {
+    let Ok(normalized) = unwrap_recording_rule_definition(def) else {
+        return Ok((Vec::new(), None));
+    };
+    let def = Some(&normalized);
     let sources = def
         .and_then(|d| d.get("sources"))
         .and_then(Value::as_array)
@@ -586,23 +787,21 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
-    let expression = def
+    let Some(expression) = def
         .and_then(|d| d.get("expression"))
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("A")
-        .to_string();
-
-    // If a legacy rule has no `sources` array, synthesize a single source "A".
-    let effective_sources: Vec<Value> = if sources.is_empty() {
-        vec![json!({
-            "alias": "A",
-            "aggregationType": def.and_then(|d| d.get("aggregationType")).and_then(Value::as_str).unwrap_or("Count"),
-        })]
-    } else {
-        sources.into_iter().take(4).collect()
+        .filter(|s| !s.is_empty() && is_valid_recording_expression(s))
+        .map(ToString::to_string)
+    else {
+        return Ok((Vec::new(), unit));
     };
+
+    if sources.is_empty() {
+        return Ok((Vec::new(), unit));
+    }
+    let effective_sources: Vec<Value> = sources.into_iter().take(4).collect();
+    let window_buckets = window_bucket_epochs(window_start, window_end);
 
     // Map (bucket_epoch, group_val) -> { alias -> value }
     let mut joined: BTreeMap<(i64, String), HashMap<String, f64>> = BTreeMap::new();
@@ -633,7 +832,7 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
             (Some(key), Some(value)) => Some((key, value)),
             _ => None,
         };
-        let (table, time_column, aggregate, conditions) =
+        let (table, time_column, agg_type, aggregate, conditions) =
             if matches!(source_kind, RecordingRuleSource::Metrics) {
                 let metric_name = src_obj
                     .get("metricName")
@@ -654,6 +853,7 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
                 (
                     "MetricItemV3",
                     "time",
+                    agg_type,
                     ch_metric_agg_expr(agg_type),
                     conditions,
                 )
@@ -705,7 +905,7 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
                         conditions.push(attribute_is(key, value));
                     }
                 }
-                ("SpanItemV3", "startTime", agg_expr, conditions)
+                ("SpanItemV3", "startTime", agg_type, agg_expr, conditions)
             };
 
         let mut statement = Statement::from_sql(format!(
@@ -725,6 +925,7 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
             .query_readonly_statement_json_values(&statement, &rule_query_settings())
             .await
             .map_err(|e| e.to_string())?;
+        let mut answered_buckets: HashSet<i64> = HashSet::new();
         for r in rows {
             let Some(obj) = r.as_object() else {
                 continue;
@@ -748,11 +949,26 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
                         .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
                 })
                 .unwrap_or(f64::NAN);
+            if bucket_epoch > 0 {
+                answered_buckets.insert(bucket_epoch);
+            }
             if bucket_epoch > 0 && val.is_finite() {
                 joined
                     .entry((bucket_epoch, gval))
                     .or_default()
                     .insert(alias.clone(), val);
+            }
+        }
+
+        // Ungrouped, a minute with no points/spans sums or counts to 0 (#12648).
+        if group_by_attr.is_none() && is_zero_over_no_points(source_kind, agg_type) {
+            for &bucket_epoch in &window_buckets {
+                if !answered_buckets.contains(&bucket_epoch) {
+                    joined
+                        .entry((bucket_epoch, String::new()))
+                        .or_default()
+                        .insert(alias.clone(), 0.0);
+                }
             }
         }
     }
@@ -779,11 +995,13 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
             continue;
         };
         let mut attrs = Map::new();
-        attrs.insert(rule_attr_key.to_string(), json!(rule_id.to_string()));
         if let Some(ref gk) = group_by_attr {
-            attrs.insert(gk.clone(), json!(gval));
+            if !gval.is_empty() {
+                attrs.insert(gk.clone(), json!(gval));
+            }
         }
-        out.push(build_gauge_metric_row_full(
+        attrs.insert(rule_attr_key.to_string(), json!(rule_id.to_string()));
+        out.push(build_derived_metric_row(
             project_id,
             output_name,
             computed,
@@ -791,8 +1009,6 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
             attrs,
             unit.as_deref(),
             retention_days,
-            project_id,
-            "Unknown",
         ));
     }
 
@@ -818,17 +1034,19 @@ pub fn recording_rule_concurrency_from_env(env: &EnvSource) -> usize {
 }
 
 /// Evaluates enabled Log/Metric/Trace recording rules over 1-minute ClickHouse
-/// windows, claiming `computedUntil` via CAS (capped at 60m catch-up), writing
-/// derived `MetricItemV3` rows with valid `retentionDate`, registering output
-/// metric names in `"MetricType"`, and rolling back `computedUntil` on failure.
-/// Rules are evaluated in parallel chunks sized by `RECORDING_RULE_CONCURRENCY`
-/// (default `8`, `#14693`), stopping cleanly between chunks if `deadline` passes.
+/// windows, keyset-paginating past `BATCH_LIMIT` so large deployments never
+/// starve rules past #500, claiming `computedUntil` via CAS (capped at 60m
+/// catch-up), writing derived `MetricItemV3` rows with valid `retentionDate`,
+/// registering output metric names in `"MetricType"`, and rolling back
+/// `computedUntil` via CAS on failure. Rules are evaluated in parallel chunks
+/// sized by `RECORDING_RULE_CONCURRENCY` (default `8`, `#14693`), stopping
+/// cleanly between chunks if `deadline` passes.
 pub(super) async fn compute_recording_rules(
     deps: &ExecutorDeps,
     source: RecordingRuleSource,
     deadline: &JobDeadline,
 ) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
+    if deadline.has_passed() || deps.clickhouse.is_none() {
         return Ok(0);
     }
     let now = Utc::now();
@@ -842,59 +1060,109 @@ pub(super) async fn compute_recording_rules(
            WHERE "deletedAt" IS NULL
              AND "isEnabled" = TRUE
              AND ("computedUntil" IS NULL OR "computedUntil" < $1)
+             AND ($3::uuid IS NULL OR "_id" > $3)
            ORDER BY "_id" ASC
            LIMIT $2"#
     );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
-        .bind(window_end)
-        .bind(BATCH_LIMIT)
-        .fetch_all(&deps.pool)
-        .await
-        .map_err(failed)?;
-
-    if rows.is_empty() {
-        return Ok(0);
-    }
-
-    let mut rules = Vec::with_capacity(rows.len());
-    for row in rows {
-        let rule_id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let output_name: String = row.try_get("outputMetricName").unwrap_or_default();
-        let prev_until: Option<DateTime<Utc>> = row.try_get("computedUntil").ok().flatten();
-        let def: Option<Value> = row.try_get("definition").ok().flatten();
-        rules.push((rule_id, project_id, output_name, prev_until, def));
-    }
 
     let mut processed = 0u64;
-    for chunk in rules.chunks(concurrency) {
+    let mut after_id: Option<Uuid> = None;
+
+    'pages: loop {
         if deadline.has_passed() {
             break;
         }
-        let outcomes = join_all(chunk.iter().map(
-            |(rule_id, project_id, output_name, prev_until, def)| {
-                compute_single_recording_rule(
-                    deps,
-                    source,
-                    table,
-                    *rule_id,
-                    *project_id,
-                    output_name.as_str(),
-                    *prev_until,
-                    def.as_ref(),
-                    window_end,
-                )
-            },
-        ))
-        .await;
-        for outcome in outcomes {
-            if outcome? {
-                processed += 1;
+        let rows = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
+            .bind(window_end)
+            .bind(BATCH_LIMIT)
+            .bind(after_id)
+            .fetch_all(&deps.pool)
+            .await
+            .map_err(failed)?;
+
+        if rows.is_empty() {
+            break;
+        }
+        let page_len = rows.len();
+
+        let mut rules = Vec::with_capacity(page_len);
+        for row in rows {
+            let rule_id: Uuid = row.try_get("_id").map_err(failed)?;
+            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+            let output_name: String = row.try_get("outputMetricName").unwrap_or_default();
+            let prev_until: Option<DateTime<Utc>> = row.try_get("computedUntil").ok().flatten();
+            let def: Option<Value> = row.try_get("definition").ok().flatten();
+            after_id = Some(rule_id);
+            rules.push((rule_id, project_id, output_name, prev_until, def));
+        }
+
+        for chunk in rules.chunks(concurrency) {
+            if deadline.has_passed() {
+                break 'pages;
             }
+            let outcomes = join_all(chunk.iter().map(
+                |(rule_id, project_id, output_name, prev_until, def)| {
+                    compute_single_recording_rule(
+                        deps,
+                        source,
+                        table,
+                        *rule_id,
+                        *project_id,
+                        output_name.as_str(),
+                        *prev_until,
+                        def.as_ref(),
+                        window_end,
+                    )
+                },
+            ))
+            .await;
+            for outcome in outcomes {
+                if outcome? {
+                    processed += 1;
+                }
+            }
+        }
+
+        if i64::try_from(page_len).unwrap_or(0) < BATCH_LIMIT {
+            break;
         }
     }
 
     Ok(processed)
+}
+
+async fn rollback_recording_rule_watermark(
+    pool: &sqlx::PgPool,
+    table: &str,
+    rule_id: Uuid,
+    prev_until: Option<DateTime<Utc>>,
+    claimed_until: DateTime<Utc>,
+    context: &str,
+) -> bool {
+    let rb_sql = format!(
+        r#"UPDATE "{table}"
+           SET "computedUntil" = $2, "updatedAt" = NOW()
+           WHERE "_id" = $1
+             AND "computedUntil" IS NOT DISTINCT FROM $3"#
+    );
+    match sqlx::query(sqlx::AssertSqlSafe(rb_sql.as_str()))
+        .bind(rule_id)
+        .bind(prev_until)
+        .bind(claimed_until)
+        .execute(pool)
+        .await
+    {
+        Ok(res) => res.rows_affected() > 0,
+        Err(rb_err) => {
+            tracing::error!(
+                rule_id = %rule_id,
+                error = %rb_err,
+                context,
+                "Failed to roll back recording rule watermark"
+            );
+            false
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -917,6 +1185,28 @@ pub(super) async fn compute_single_recording_rule(
         return Ok(false);
     }
 
+    // Never advance computedUntil when ClickHouse is unavailable, the output
+    // metric name is blank, or the rule definition cannot be parsed/validated.
+    let Some(ref ch) = deps.clickhouse else {
+        return Ok(false);
+    };
+    let output_name = output_name.trim();
+    if output_name.is_empty() {
+        return Ok(false);
+    }
+    let normalized_def = match validate_recording_rule_definition(source, def) {
+        Ok(valid) => valid,
+        Err(reason) => {
+            tracing::warn!(
+                rule_id = %rule_id,
+                table,
+                reason,
+                "Recording rule has invalid definition and was skipped without advancing computedUntil"
+            );
+            return Ok(false);
+        }
+    };
+
     // CAS claim computedUntil -> window_end.
     let claim_sql = format!(
         r#"UPDATE "{table}"
@@ -936,93 +1226,579 @@ pub(super) async fn compute_single_recording_rule(
         return Ok(false);
     }
 
-    if let (Some(ref ch), false) = (&deps.clickhouse, output_name.trim().is_empty()) {
-        let retention_days = fetch_project_metric_retention_days(&deps.pool, project_id).await;
-        let eval_res = match source {
-            RecordingRuleSource::Logs => {
-                evaluate_log_recording_rule(
-                    ch,
-                    project_id,
-                    rule_id,
-                    output_name.trim(),
-                    def,
-                    window_start,
-                    window_end,
-                    retention_days,
-                )
-                .await
-            }
-            RecordingRuleSource::Metrics | RecordingRuleSource::Traces => {
-                evaluate_metric_or_trace_recording_rule(
-                    ch,
-                    source,
-                    project_id,
-                    rule_id,
-                    output_name.trim(),
-                    def,
-                    window_start,
-                    window_end,
-                    retention_days,
-                )
-                .await
-            }
-        };
+    let retention_days = fetch_project_metric_retention_days(&deps.pool, project_id).await;
+    let eval_res = match source {
+        RecordingRuleSource::Logs => {
+            evaluate_log_recording_rule(
+                ch,
+                project_id,
+                rule_id,
+                output_name,
+                Some(&normalized_def),
+                window_start,
+                window_end,
+                retention_days,
+            )
+            .await
+        }
+        RecordingRuleSource::Metrics | RecordingRuleSource::Traces => {
+            evaluate_metric_or_trace_recording_rule(
+                ch,
+                source,
+                project_id,
+                rule_id,
+                output_name,
+                Some(&normalized_def),
+                window_start,
+                window_end,
+                retention_days,
+            )
+            .await
+        }
+    };
 
-        match eval_res {
-            Ok((metric_rows, unit)) => {
-                if let Err(err) = insert_derived_metric_rows(ch, &metric_rows).await {
-                    tracing::warn!(rule_id = %rule_id, error = %err, "Recording rule write failed; rolling back watermark");
-                    let rb_sql = format!(
-                        r#"UPDATE "{table}" SET "computedUntil" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#
-                    );
-                    if let Err(rb_err) = sqlx::query(sqlx::AssertSqlSafe(rb_sql.as_str()))
-                        .bind(rule_id)
-                        .bind(prev_until)
-                        .execute(&deps.pool)
-                        .await
-                    {
-                        tracing::error!(
-                            rule_id = %rule_id,
-                            error = %rb_err,
-                            "Failed to roll back recording rule watermark after ClickHouse write error"
-                        );
-                    }
-                    return Ok(false);
-                }
-                if !metric_rows.is_empty() {
-                    ensure_metric_type_catalog_entries(
-                        &deps.pool,
-                        project_id,
-                        &[(
-                            output_name.trim(),
-                            Some("Derived metric computed by recording rule"),
-                            unit.as_deref(),
-                        )],
-                    )
-                    .await;
-                }
-            }
-            Err(err) => {
-                tracing::warn!(rule_id = %rule_id, error = %err, "Recording rule ClickHouse query failed; rolling back watermark");
-                let rb_sql = format!(
-                    r#"UPDATE "{table}" SET "computedUntil" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#
+    match eval_res {
+        Ok((metric_rows, unit)) => {
+            if let Err(err) = insert_derived_metric_rows(ch, &metric_rows).await {
+                tracing::warn!(
+                    rule_id = %rule_id,
+                    error = %err,
+                    "Recording rule write failed; rolling back watermark"
                 );
-                if let Err(rb_err) = sqlx::query(sqlx::AssertSqlSafe(rb_sql.as_str()))
-                    .bind(rule_id)
-                    .bind(prev_until)
-                    .execute(&deps.pool)
-                    .await
-                {
-                    tracing::error!(
-                        rule_id = %rule_id,
-                        error = %rb_err,
-                        "Failed to roll back recording rule watermark after ClickHouse query error"
-                    );
-                }
+                rollback_recording_rule_watermark(
+                    &deps.pool,
+                    table,
+                    rule_id,
+                    prev_until,
+                    window_end,
+                    "ClickHouse write error",
+                )
+                .await;
                 return Ok(false);
             }
+            if !metric_rows.is_empty() {
+                ensure_metric_type_catalog_entries(
+                    &deps.pool,
+                    project_id,
+                    &[(
+                        output_name,
+                        Some("Derived metric computed by recording rule"),
+                        unit.as_deref(),
+                    )],
+                )
+                .await;
+            }
+        }
+        Err(err) => {
+            tracing::warn!(
+                rule_id = %rule_id,
+                error = %err,
+                "Recording rule ClickHouse query failed; rolling back watermark"
+            );
+            rollback_recording_rule_watermark(
+                &deps.pool,
+                table,
+                rule_id,
+                prev_until,
+                window_end,
+                "ClickHouse query error",
+            )
+            .await;
+            return Ok(false);
         }
     }
 
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_helpers::{seed_row, test_deps};
+
+    #[test]
+    fn definition_unwrapping_percentiles_zero_fill_and_row_shape_match_node() {
+        // Stringified JSON definitions decode to objects; invalid strings are refused.
+        let metric_obj = json!({
+            "expression": "B / A",
+            "sources": [
+                { "alias": "A", "metricName": "http.requests", "aggregationType": "Count" },
+                { "alias": "B", "metricName": "http.errors", "aggregationType": "Sum" }
+            ]
+        });
+        let stringified = Value::String(metric_obj.to_string());
+        assert_eq!(
+            validate_recording_rule_definition(RecordingRuleSource::Metrics, Some(&stringified))
+                .ok(),
+            Some(metric_obj)
+        );
+        assert!(validate_recording_rule_definition(
+            RecordingRuleSource::Metrics,
+            Some(&Value::String("{not-json".to_string()))
+        )
+        .is_err());
+        assert!(validate_recording_rule_definition(
+            RecordingRuleSource::Metrics,
+            Some(&json!({ "expression": "A", "sources": [] }))
+        )
+        .is_err());
+        assert!(validate_recording_rule_definition(
+            RecordingRuleSource::Traces,
+            Some(&json!({ "expression": "A +", "sources": [{ "alias": "A", "aggregationType": "Count" }] }))
+        )
+        .is_err());
+        assert!(validate_recording_rule_definition(
+            RecordingRuleSource::Logs,
+            Some(&json!({ "aggregationType": "P95" }))
+        )
+        .is_err());
+
+        // Metric percentiles P50..P99 map to ClickHouse quantile() calls.
+        for (agg, expected) in [
+            ("P50", "toFloat64(quantile(0.5)(value))"),
+            ("p50", "toFloat64(quantile(0.5)(value))"),
+            ("P75", "toFloat64(quantile(0.75)(value))"),
+            ("P90", "toFloat64(quantile(0.9)(value))"),
+            ("P95", "toFloat64(quantile(0.95)(value))"),
+            ("P99", "toFloat64(quantile(0.99)(value))"),
+            ("p99", "toFloat64(quantile(0.99)(value))"),
+        ] {
+            assert_eq!(ch_metric_agg_expr(agg), expected);
+        }
+
+        // Zero-over-no-points (#12648) holds for Count/Sum/ErrorCount only.
+        assert!(is_zero_over_no_points(RecordingRuleSource::Metrics, "Sum"));
+        assert!(is_zero_over_no_points(
+            RecordingRuleSource::Metrics,
+            "Count"
+        ));
+        assert!(!is_zero_over_no_points(RecordingRuleSource::Metrics, "Avg"));
+        assert!(!is_zero_over_no_points(RecordingRuleSource::Metrics, "P95"));
+        assert!(is_zero_over_no_points(RecordingRuleSource::Traces, "Count"));
+        assert!(is_zero_over_no_points(
+            RecordingRuleSource::Traces,
+            "ErrorCount"
+        ));
+        assert!(!is_zero_over_no_points(
+            RecordingRuleSource::Traces,
+            "P95DurationSeconds"
+        ));
+        assert!(is_zero_over_no_points(RecordingRuleSource::Logs, "Count"));
+        assert!(!is_zero_over_no_points(RecordingRuleSource::Logs, "P95"));
+
+        // Derived metric rows use primaryEntityType = "OpenTelemetry" and omit primaryEntityId.
+        let pid = Uuid::new_v4();
+        let ts = DateTime::from_timestamp(1_770_000_000, 0).unwrap_or_else(Utc::now);
+        let row = build_derived_metric_row(pid, "derived.test", 1.5, ts, Map::new(), Some("1"), 15);
+        assert_eq!(row["primaryEntityType"], "OpenTelemetry");
+        assert!(row.get("primaryEntityId").is_none());
+    }
+
+    #[tokio::test]
+    async fn live_recording_rules_handle_stringified_json_percentiles_zero_fill_pagination_and_cas_watermark(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let (_ch_db, ch) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+
+        let project_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                "",
+                "Project",
+                json!({ "name": "RecordingRulesParity" }),
+            )
+            .await?,
+        )?;
+        let pid_str = project_id.to_string();
+
+        let now = Utc::now();
+        let w_end = DateTime::from_timestamp((now.timestamp() / 60) * 60, 0).unwrap_or(now);
+        let bucket_ts = w_end - ChronoDuration::minutes(1);
+        let bucket_time_str = bucket_ts.format("%Y-%m-%d %H:%M:%S.000").to_string();
+        let retention_str = (now + ChronoDuration::days(15))
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+
+        // Seed 100 MetricItemV3 points (1.0..=100.0) for latency percentile verification,
+        // plus 10 unrelated metrics to catch any accidental unfiltered project-wide fallback.
+        let mut metric_lines = String::new();
+        for i in 1..=100u32 {
+            metric_lines.push_str(&format!(
+                "{}\n",
+                json!({
+                    "_id": Uuid::new_v4().to_string(),
+                    "createdAt": bucket_time_str,
+                    "projectId": pid_str,
+                    "primaryEntityId": Uuid::new_v4().to_string(),
+                    "primaryEntityType": "OpenTelemetry",
+                    "name": "http.latency",
+                    "unit": "ms",
+                    "metricPointType": "Gauge",
+                    "isMonotonic": false,
+                    "aggregationTemporality": "",
+                    "time": bucket_time_str,
+                    "startTime": bucket_time_str,
+                    "timeUnixNano": bucket_ts.timestamp_nanos_opt().unwrap_or(0),
+                    "startTimeUnixNano": bucket_ts.timestamp_nanos_opt().unwrap_or(0),
+                    "value": f64::from(i),
+                    "attributes": { "env": "" },
+                    "attributeKeys": ["env"],
+                    "retentionDate": retention_str
+                })
+            ));
+        }
+        for _ in 0..10 {
+            metric_lines.push_str(&format!(
+                "{}\n",
+                json!({
+                    "_id": Uuid::new_v4().to_string(),
+                    "createdAt": bucket_time_str,
+                    "projectId": pid_str,
+                    "primaryEntityId": Uuid::new_v4().to_string(),
+                    "primaryEntityType": "OpenTelemetry",
+                    "name": "unrelated.noise",
+                    "unit": "1",
+                    "metricPointType": "Gauge",
+                    "isMonotonic": false,
+                    "aggregationTemporality": "",
+                    "time": bucket_time_str,
+                    "startTime": bucket_time_str,
+                    "timeUnixNano": bucket_ts.timestamp_nanos_opt().unwrap_or(0),
+                    "startTimeUnixNano": bucket_ts.timestamp_nanos_opt().unwrap_or(0),
+                    "value": 9999.0,
+                    "attributes": {},
+                    "attributeKeys": [],
+                    "retentionDate": retention_str
+                })
+            ));
+        }
+        ch.insert_json_each_row_bytes("MetricItemV3", metric_lines.as_bytes())
+            .await?;
+
+        // Seed 5 healthy spans (statusCode = 1, zero errors) in bucket_ts to test B / A zero-fill.
+        let mut span_lines = String::new();
+        for idx in 0..5u32 {
+            span_lines.push_str(&format!(
+                "{}\n",
+                json!({
+                    "_id": Uuid::new_v4().to_string(),
+                    "createdAt": bucket_time_str,
+                    "projectId": pid_str,
+                    "primaryEntityId": Uuid::new_v4().to_string(),
+                    "primaryEntityType": "OpenTelemetry",
+                    "startTime": bucket_time_str,
+                    "endTime": bucket_time_str,
+                    "startTimeUnixNano": bucket_ts.timestamp_nanos_opt().unwrap_or(0),
+                    "endTimeUnixNano": bucket_ts.timestamp_nanos_opt().unwrap_or(0),
+                    "durationUnixNano": 1_000_000,
+                    "traceId": format!("{idx:032x}"),
+                    "spanId": format!("{idx:016x}"),
+                    "name": "GET /health",
+                    "kind": "SPAN_KIND_SERVER",
+                    "statusCode": 1,
+                    "attributes": {},
+                    "attributeKeys": [],
+                    "retentionDate": retention_str
+                })
+            ));
+        }
+        ch.insert_json_each_row_bytes("SpanItemV3", span_lines.as_bytes())
+            .await?;
+
+        // 1. JSON-stringified MetricRecordingRule with P95 + grouped empty-value omission,
+        //    plus a corrupt stringified rule that must NOT advance computedUntil.
+        let p95_def_str = json!({
+            "expression": "A",
+            "groupByAttribute": "env",
+            "unit": "ms",
+            "sources": [{ "alias": "A", "metricName": "http.latency", "aggregationType": "P95" }]
+        })
+        .to_string();
+        let p95_rule_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "MetricRecordingRule",
+                json!({
+                    "name": "Latency P95 Stringified",
+                    "outputMetricName": "derived.http.latency.p95",
+                    "isEnabled": true,
+                    "sortOrder": 1,
+                    "computedUntil": bucket_ts.to_rfc3339(),
+                    "definition": Value::String(p95_def_str)
+                }),
+            )
+            .await?,
+        )?;
+        let bad_rule_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "MetricRecordingRule",
+                json!({
+                    "name": "Corrupt Definition",
+                    "outputMetricName": "derived.corrupt",
+                    "isEnabled": true,
+                    "sortOrder": 2,
+                    "definition": Value::String("{not-json".to_string())
+                }),
+            )
+            .await?,
+        )?;
+
+        // 2. JSON-stringified TraceRecordingRule computing error rate B / A with zero-fill (#12648).
+        let err_rate_def_str = json!({
+            "expression": "B / A",
+            "sources": [
+                { "alias": "A", "aggregationType": "Count" },
+                { "alias": "B", "aggregationType": "ErrorCount" }
+            ]
+        })
+        .to_string();
+        let trace_rule_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "TraceRecordingRule",
+                json!({
+                    "name": "Zero Error Rate",
+                    "outputMetricName": "derived.trace.error_rate",
+                    "isEnabled": true,
+                    "sortOrder": 1,
+                    "computedUntil": bucket_ts.to_rfc3339(),
+                    "definition": Value::String(err_rate_def_str)
+                }),
+            )
+            .await?,
+        )?;
+
+        // 3. Ungrouped LogRecordingRule (Count) with ZERO logs in window -> emits 0.0 point.
+        let log_def_str = json!({ "aggregationType": "Count" }).to_string();
+        let log_rule_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "LogRecordingRule",
+                json!({
+                    "name": "Empty Log Count",
+                    "outputMetricName": "derived.log.zero_count",
+                    "isEnabled": true,
+                    "computedUntil": bucket_ts.to_rfc3339(),
+                    "definition": Value::String(log_def_str)
+                }),
+            )
+            .await?,
+        )?;
+
+        // ClickHouse == None must NOT advance computedUntil for any rule!
+        let deps_no_ch = test_deps(pool.clone());
+        assert_eq!(
+            compute_recording_rules(
+                &deps_no_ch,
+                RecordingRuleSource::Metrics,
+                &JobDeadline::none()
+            )
+            .await?,
+            0
+        );
+        let still_at_bucket: Option<DateTime<Utc>> = sqlx::query_scalar(
+            r#"SELECT "computedUntil" FROM "MetricRecordingRule" WHERE "_id" = $1"#,
+        )
+        .bind(p95_rule_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            still_at_bucket.map(|t| t.timestamp()),
+            Some(bucket_ts.timestamp())
+        );
+
+        // Now run with live ClickHouse.
+        let deps = test_deps(pool.clone()).with_clickhouse(ch.clone());
+        assert_eq!(
+            compute_recording_rules(&deps, RecordingRuleSource::Metrics, &JobDeadline::none())
+                .await?,
+            1
+        );
+        assert_eq!(
+            compute_recording_rules(&deps, RecordingRuleSource::Traces, &JobDeadline::none())
+                .await?,
+            1
+        );
+        assert_eq!(
+            compute_recording_rules(&deps, RecordingRuleSource::Logs, &JobDeadline::none()).await?,
+            1
+        );
+
+        // Corrupt rule watermark stayed NULL (not claimed).
+        let bad_until: Option<DateTime<Utc>> = sqlx::query_scalar(
+            r#"SELECT "computedUntil" FROM "MetricRecordingRule" WHERE "_id" = $1"#,
+        )
+        .bind(bad_rule_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(bad_until.is_none());
+
+        // Inspect written MetricItemV3 rows for P95, trace error rate, and zero log count.
+        let mut q = Statement::from_sql(
+            "SELECT name, value, primaryEntityType, primaryEntityId, attributes FROM ",
+        );
+        q.push_identifier(ch.database());
+        q.push_sql(".MetricItemV3 WHERE projectId = ");
+        q.push_text_param(&pid_str, ParamOptions::plain());
+        q.push_sql(" AND name LIKE 'derived.%'");
+        let derived_rows = ch
+            .query_readonly_statement_json_values(&q, &rule_query_settings())
+            .await?;
+
+        let p95_row = derived_rows
+            .iter()
+            .find(|r| r.get("name").and_then(Value::as_str) == Some("derived.http.latency.p95"))
+            .ok_or("missing derived.http.latency.p95 row")?;
+        let p95_val = p95_row
+            .get("value")
+            .and_then(Value::as_f64)
+            .ok_or("missing p95 value")?;
+        assert!(
+            (94.0..=96.0).contains(&p95_val),
+            "expected P95 near 95.05 (not sum 5050), got {p95_val}"
+        );
+        assert_eq!(
+            p95_row.get("primaryEntityType").and_then(Value::as_str),
+            Some("OpenTelemetry")
+        );
+        assert_eq!(
+            p95_row.get("primaryEntityId").and_then(Value::as_str),
+            Some("")
+        );
+        let p95_attrs = p95_row
+            .get("attributes")
+            .and_then(Value::as_object)
+            .ok_or("missing p95 attributes")?;
+        assert!(
+            !p95_attrs.contains_key("env"),
+            "empty group-by attribute value must be omitted: {p95_attrs:?}"
+        );
+        assert_eq!(
+            p95_attrs
+                .get("oneuptime.derived.rule_id")
+                .and_then(Value::as_str),
+            Some(p95_rule_id.to_string().as_str())
+        );
+
+        let err_rate_row = derived_rows
+            .iter()
+            .find(|r| r.get("name").and_then(Value::as_str) == Some("derived.trace.error_rate"))
+            .ok_or("missing derived.trace.error_rate zero-filled row")?;
+        assert_eq!(err_rate_row.get("value").and_then(Value::as_f64), Some(0.0));
+        assert_eq!(
+            err_rate_row
+                .get("primaryEntityType")
+                .and_then(Value::as_str),
+            Some("OpenTelemetry")
+        );
+        assert_eq!(
+            err_rate_row
+                .get("attributes")
+                .and_then(|a| a.get("oneuptime.derived.trace_rule_id"))
+                .and_then(Value::as_str),
+            Some(trace_rule_id.to_string().as_str())
+        );
+
+        let log_zero_row = derived_rows
+            .iter()
+            .find(|r| r.get("name").and_then(Value::as_str) == Some("derived.log.zero_count"))
+            .ok_or("missing derived.log.zero_count zero-filled row")?;
+        assert_eq!(log_zero_row.get("value").and_then(Value::as_f64), Some(0.0));
+        assert_eq!(
+            log_zero_row
+                .get("attributes")
+                .and_then(|a| a.get("oneuptime.derived.log_rule_id"))
+                .and_then(Value::as_str),
+            Some(log_rule_id.to_string().as_str())
+        );
+
+        // 4. CAS rollback must NOT clobber a newer watermark written by another run.
+        let newer_until = w_end + ChronoDuration::minutes(5);
+        sqlx::query(r#"UPDATE "MetricRecordingRule" SET "computedUntil" = $2 WHERE "_id" = $1"#)
+            .bind(p95_rule_id)
+            .bind(newer_until)
+            .execute(&pool)
+            .await?;
+        let stale_rolled_back = rollback_recording_rule_watermark(
+            &pool,
+            "MetricRecordingRule",
+            p95_rule_id,
+            Some(bucket_ts),
+            w_end,
+            "stale run",
+        )
+        .await;
+        assert!(!stale_rolled_back);
+        let after_stale: Option<DateTime<Utc>> = sqlx::query_scalar(
+            r#"SELECT "computedUntil" FROM "MetricRecordingRule" WHERE "_id" = $1"#,
+        )
+        .bind(p95_rule_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            after_stale.map(|t| t.timestamp()),
+            Some(newer_until.timestamp())
+        );
+        // Matching claimed watermark DOES roll back cleanly.
+        let matched_rolled_back = rollback_recording_rule_watermark(
+            &pool,
+            "MetricRecordingRule",
+            p95_rule_id,
+            Some(bucket_ts),
+            newer_until,
+            "matching run",
+        )
+        .await;
+        assert!(matched_rolled_back);
+
+        // 5. Keyset pagination past BATCH_LIMIT (500): seed 505 enabled rules and verify all 505 advance.
+        let mut insert_sql = String::from(
+            r#"INSERT INTO "MetricRecordingRule" ("_id", "projectId", "name", "outputMetricName", "isEnabled", "sortOrder", "definition", "computedUntil", "version") VALUES "#,
+        );
+        let page_def = json!({
+            "expression": "A",
+            "sources": [{ "alias": "A", "metricName": "nonexistent.metric", "aggregationType": "Avg" }]
+        });
+        let page_ids: Vec<Uuid> = (0..505).map(|_| Uuid::new_v4()).collect();
+        for (idx, rid) in page_ids.iter().enumerate() {
+            if idx > 0 {
+                insert_sql.push_str(", ");
+            }
+            insert_sql.push_str(&format!(
+                "('{rid}', '{pid_str}', 'PageRule {idx}', 'derived.page.{idx}', TRUE, {idx}, $1::jsonb, $2, 1)"
+            ));
+        }
+        sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
+            .bind(&page_def)
+            .bind(bucket_ts)
+            .execute(&pool)
+            .await?;
+
+        let paged_processed =
+            compute_recording_rules(&deps, RecordingRuleSource::Metrics, &JobDeadline::none())
+                .await?;
+        assert!(
+            paged_processed >= 505,
+            "expected all 505 rules processed across pages (past LIMIT 500), got {paged_processed}"
+        );
+        let unadvanced: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "MetricRecordingRule"
+               WHERE "_id" = ANY($1::uuid[]) AND "computedUntil" <= $2"#,
+        )
+        .bind(&page_ids)
+        .bind(bucket_ts)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            unadvanced, 0,
+            "no rule past #500 may be starved of watermark advancement"
+        );
+
+        Ok(())
+    }
 }
