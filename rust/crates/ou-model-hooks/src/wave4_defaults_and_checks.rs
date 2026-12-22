@@ -30,6 +30,7 @@ use uuid::Uuid;
 
 mod calendar_feed;
 mod custom_field_mapping;
+mod incoming_request_secret;
 mod inventory_item;
 mod measurements;
 mod network_device_role;
@@ -40,6 +41,10 @@ pub use calendar_feed::SCHEDULED_MAINTENANCE_CALENDAR_FEED_EXISTS_MESSAGE;
 use custom_field_mapping::{
     backfill_mapped_custom_field_values, validate_custom_field_mapping_on_create,
     validate_custom_field_mapping_on_update,
+};
+use incoming_request_secret::IncomingRequestSecretHooks;
+pub use incoming_request_secret::{
+    incoming_request_secret_policy_cache_key, INCOMING_REQUEST_SECRET_POLICY_NAMESPACE,
 };
 use inventory_item::InventoryItemHooks;
 use measurements::{MeasurementHooks, MEASUREMENT_SPECS};
@@ -201,7 +206,9 @@ pub fn register_wave4_hooks(
     registry.register_additional("InventoryItem", Arc::new(InventoryItemHooks))?;
     registry.register_additional(
         "IncomingRequestSecret",
-        Arc::new(IncomingRequestSecretHooks),
+        Arc::new(IncomingRequestSecretHooks {
+            cache: deps.cache.clone(),
+        }),
     )?;
     registry.register_additional("AIAgent", Arc::new(AIAgentHooks))?;
     registry.register_additional(
@@ -650,26 +657,6 @@ impl ModelHooks for DatabaseServerHooks {
             create_by.data.insert(
                 "name".to_string(),
                 Value::String(fallback.chars().take(100).collect()),
-            );
-        }
-        Ok(OnCreate::new(create_by))
-    }
-}
-
-#[derive(Debug, Default)]
-struct IncomingRequestSecretHooks;
-
-#[async_trait]
-impl ModelHooks for IncomingRequestSecretHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        if is_missing_str(create_by.data.get("secretValue")) {
-            create_by.data.insert(
-                "secretValue".to_string(),
-                Value::String(generate_random_hex_secret()),
             );
         }
         Ok(OnCreate::new(create_by))

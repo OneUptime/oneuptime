@@ -388,7 +388,14 @@ fn telemetry_and_resource_default_hooks(
             "MonitorSecret",
             Arc::new(resource_defaults::MonitorSecretHooks),
         ),
-        ("Probe", Arc::new(resource_defaults::ProbeHooks)),
+        (
+            "Probe",
+            Arc::new(resource_defaults::ProbeHooks::new(
+                deps.cache.clone(),
+                deps.postgres.clone(),
+                deps.billing_enabled,
+            )),
+        ),
         (
             "TelemetryIngestionKey",
             Arc::new(resource_defaults::TelemetryIngestionKeyHooks::new(
