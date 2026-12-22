@@ -124,7 +124,7 @@ impl ModelHooks for StatusPageResourceHooks {
                 None,
                 0,
                 1,
-                &root_no_hooks(),
+                &InteractionProps::root_no_hooks(),
                 false,
             )
             .await?
@@ -199,7 +199,7 @@ impl ModelHooks for StatusPageResourceHooks {
                     None,
                     0,
                     LIMIT_PER_PROJECT,
-                    &root_no_hooks(),
+                    &InteractionProps::root_no_hooks(),
                     false,
                 )
                 .await?
@@ -256,7 +256,7 @@ impl ModelHooks for StatusPageResourceHooks {
                             None,
                             0,
                             10,
-                            &root_no_hooks(),
+                            &InteractionProps::root_no_hooks(),
                             false,
                         )
                         .await?
@@ -454,7 +454,7 @@ impl StatusPageGroupHooks {
                 None,
                 0,
                 1,
-                &root_no_hooks(),
+                &InteractionProps::root_no_hooks(),
                 false,
             )
             .await?
@@ -490,7 +490,7 @@ impl StatusPageGroupHooks {
                 None,
                 0,
                 LIMIT_PER_PROJECT,
-                &root_no_hooks(),
+                &InteractionProps::root_no_hooks(),
                 false,
             )
             .await?
@@ -578,7 +578,7 @@ impl ModelHooks for StatusPageGroupHooks {
                     None,
                     0,
                     LIMIT_PER_PROJECT,
-                    &root_no_hooks(),
+                    &InteractionProps::root_no_hooks(),
                     false,
                 )
                 .await?
@@ -899,7 +899,7 @@ impl PrivateUserHooks {
                 None,
                 0,
                 1,
-                &root_no_hooks(),
+                &InteractionProps::root_no_hooks(),
                 false,
             )
             .await?
@@ -984,7 +984,7 @@ impl ModelHooks for PrivateUserHooks {
                     None,
                     0,
                     LIMIT_PER_PROJECT,
-                    &root_no_hooks(),
+                    &InteractionProps::root_no_hooks(),
                     false,
                 )
                 .await?
@@ -1141,7 +1141,7 @@ impl ModelHooks for PrivateUserHooks {
                     None,
                     0,
                     1,
-                    &root_no_hooks(),
+                    &InteractionProps::root_no_hooks(),
                     false,
                 )
                 .await?
@@ -1182,7 +1182,10 @@ impl ModelHooks for PrivateUserHooks {
             );
             if ctx
                 .service
-                .update_by(ctx.table, UpdateBy::new(uq, upd, root_no_hooks()))
+                .update_by(
+                    ctx.table,
+                    UpdateBy::new(uq, upd, InteractionProps::root_no_hooks()),
+                )
                 .await
                 .is_ok()
             {
@@ -1237,7 +1240,7 @@ impl ModelHooks for PrivateUserHooks {
                     None,
                     0,
                     LIMIT_PER_PROJECT,
-                    &root_no_hooks(),
+                    &InteractionProps::root_no_hooks(),
                     false,
                 )
                 .await?
@@ -1270,7 +1273,7 @@ impl ModelHooks for PrivateUserHooks {
                             None,
                             0,
                             LIMIT_PER_PROJECT,
-                            &root_no_hooks(),
+                            &InteractionProps::root_no_hooks(),
                             false,
                         )
                         .await?

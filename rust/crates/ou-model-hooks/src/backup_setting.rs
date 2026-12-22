@@ -60,12 +60,6 @@ const MAX_RETENTION_DAYS: i64 = 3650;
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BackupSettingHooks;
 
-fn root_no_hooks() -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.ignore_hooks = true;
-    props
-}
-
 fn require_admin_or_root(props: &InteractionProps) -> Result<(), DbError> {
     if props.is_root || props.is_master_admin {
         Ok(())
@@ -301,7 +295,13 @@ impl ModelHooks for BackupSettingHooks {
 
         let existing = ctx
             .service
-            .count_by(ctx.table, Map::new(), None, &root_no_hooks(), false)
+            .count_by(
+                ctx.table,
+                Map::new(),
+                None,
+                &InteractionProps::root_no_hooks(),
+                false,
+            )
             .await?
             .count;
         if existing > 0 {
@@ -475,7 +475,7 @@ impl ModelHooks for BackupSettingHooks {
                 None,
                 0,
                 1,
-                &root_no_hooks(),
+                &InteractionProps::root_no_hooks(),
                 false,
             )
             .await?;

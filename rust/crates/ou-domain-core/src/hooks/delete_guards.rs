@@ -40,7 +40,7 @@ pub(super) async fn count_table_rows_matching(
     );
     q.insert(fk_column.to_string(), Value::String(fk_value.to_string()));
     Ok(service
-        .count_by(table, q, None, &root_no_hooks(), false)
+        .count_by(table, q, None, &InteractionProps::root_no_hooks(), false)
         .await?
         .count)
 }
@@ -200,7 +200,7 @@ pub(super) async fn project_requires_incoming_request_secret(
             None,
             0,
             1,
-            &root_no_hooks(),
+            &InteractionProps::root_no_hooks(),
             false,
         )
         .await?;
@@ -239,7 +239,7 @@ pub(super) async fn count_covering_secrets_excluding(
             None,
             0,
             10_000,
-            &root_no_hooks(),
+            &InteractionProps::root_no_hooks(),
             false,
         )
         .await?;

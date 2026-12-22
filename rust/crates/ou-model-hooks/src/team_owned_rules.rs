@@ -20,6 +20,7 @@
 //! written once it is, as the person saving it. Sent with an empty list, the rule is to be the
 //! project's again; not sent at all, its owning teams stay as they are.
 
+use crate::common::select_of;
 use async_trait::async_trait;
 use ou_db_pg::metadata::operational_wildcard_for;
 use ou_db_pg::relation_id;
@@ -467,13 +468,6 @@ async fn reach_of_write(
 /// A write's filter, held to the rows `ids` name.
 fn only(ids: Vec<String>) -> Value {
     json!({ "_type": "Includes", "value": ids })
-}
-
-fn select_of(columns: &[&str]) -> Map<String, Value> {
-    columns
-        .iter()
-        .map(|column| ((*column).to_string(), Value::Bool(true)))
-        .collect()
 }
 
 #[async_trait]

@@ -115,7 +115,12 @@ impl RunbookHooks {
         ]);
         let Some(runbook) = ctx
             .service
-            .find_one_by_id(ctx.table, runbook_id, Some(&select), &root_no_hooks())
+            .find_one_by_id(
+                ctx.table,
+                runbook_id,
+                Some(&select),
+                &InteractionProps::root_no_hooks(),
+            )
             .await?
         else {
             return Ok(());
@@ -186,7 +191,13 @@ impl RunbookHooks {
             Value::String(next_run.to_rfc3339()),
         );
         ctx.service
-            .update_one_by_id(ctx.table, runbook_id, patch, None, &root_no_hooks())
+            .update_one_by_id(
+                ctx.table,
+                runbook_id,
+                patch,
+                None,
+                &InteractionProps::root_no_hooks(),
+            )
             .await?;
         Ok(())
     }
@@ -200,12 +211,6 @@ fn parse_iana_timezone(raw: &str) -> Option<Tz> {
         .iter()
         .find(|zone| zone.name().eq_ignore_ascii_case(raw))
         .copied()
-}
-
-fn root_no_hooks() -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.ignore_hooks = true;
-    props
 }
 
 /// Returns `true` when `key` has the exact shape of a server-minted runbook webhook secret key
@@ -233,7 +238,12 @@ async fn ensure_webhook_secret_key(ctx: HookContext<'_>, runbook_id: Uuid) -> Re
     ]);
     let Some(runbook) = ctx
         .service
-        .find_one_by_id(ctx.table, runbook_id, Some(&select), &root_no_hooks())
+        .find_one_by_id(
+            ctx.table,
+            runbook_id,
+            Some(&select),
+            &InteractionProps::root_no_hooks(),
+        )
         .await?
     else {
         return Ok(());
@@ -253,7 +263,13 @@ async fn ensure_webhook_secret_key(ctx: HookContext<'_>, runbook_id: Uuid) -> Re
         Value::String(generate_webhook_secret_key()),
     );
     ctx.service
-        .update_one_by_id(ctx.table, runbook_id, patch, None, &root_no_hooks())
+        .update_one_by_id(
+            ctx.table,
+            runbook_id,
+            patch,
+            None,
+            &InteractionProps::root_no_hooks(),
+        )
         .await?;
     Ok(())
 }

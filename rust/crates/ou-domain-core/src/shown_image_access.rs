@@ -558,6 +558,42 @@ fn held_custom_field_files(custom_fields: &Value, file_fields: &[String]) -> Vec
     held
 }
 
+/// Inputs for reading a custom-field record as the caller (`read_custom_field_record_for_caller`).
+pub struct CustomFieldRecordRequest<'a> {
+    /// Active database connection pool.
+    pub pool: &'a PgPool,
+    /// Active secret used to decrypt column values.
+    pub encryption_secret: &'a str,
+    /// Optional rotated previous encryption secret.
+    pub previous_encryption_secret: Option<&'a str>,
+    /// Whether billing is enabled on this deployment.
+    pub billing_enabled: bool,
+    /// Project identifier owning the record.
+    pub project_id: &'a str,
+    /// Custom field record route segment (e.g. `"incident"`).
+    pub record_kind: &'a str,
+    /// Record UUID text.
+    pub record_id: &'a str,
+    /// Caller's RBAC interaction props.
+    pub props: &'a InteractionProps,
+}
+
+impl std::fmt::Debug for CustomFieldRecordRequest<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CustomFieldRecordRequest")
+            .field("billing_enabled", &self.billing_enabled)
+            .field("project_id", &self.project_id)
+            .field("record_kind", &self.record_kind)
+            .field("record_id", &self.record_id)
+            .field("encryption_secret", &"[REDACTED]")
+            .field(
+                "has_previous_encryption_secret",
+                &self.previous_encryption_secret.is_some(),
+            )
+            .finish()
+    }
+}
+
 /// Reads a custom-field record as the caller through `PgService::find_by`
 /// (enforcing table, `customFields` column, label, owned, private-record, SSO,
 /// plan, and edition RBAC) and returns the file IDs currently held by its File
@@ -565,17 +601,19 @@ fn held_custom_field_files(custom_fields: &Value, file_fields: &[String]) -> Vec
 ///
 /// Any authorization failure or missing record returns `Ok(None)` so the HTTP
 /// route masks every denial as 404 `"File not found"`.
-#[allow(clippy::too_many_arguments)]
 pub async fn read_custom_field_record_for_caller(
-    pool: &PgPool,
-    encryption_secret: &str,
-    previous_encryption_secret: Option<&str>,
-    billing_enabled: bool,
-    project_id: &str,
-    record_kind: &str,
-    record_id: &str,
-    props: &InteractionProps,
+    req: &CustomFieldRecordRequest<'_>,
 ) -> Result<Option<CustomFieldRecordEntry>, DomainError> {
+    let CustomFieldRecordRequest {
+        pool,
+        encryption_secret,
+        previous_encryption_secret,
+        billing_enabled,
+        project_id,
+        record_kind,
+        record_id,
+        props,
+    } = *req;
     let Some((route_name, table_name, definition_table)) =
         find_custom_field_kind_by_route(record_kind)
     else {

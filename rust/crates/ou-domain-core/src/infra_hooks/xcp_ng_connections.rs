@@ -18,7 +18,7 @@
 //! (`ou_model_hooks::service_references`).
 
 use super::connection_rules::{
-    as_text, collect_again, fingerprint_setting, id_in, interval_setting, is_given, is_true,
+    as_text, collect_again, id_in, is_given, is_true, normalize_fingerprint_and_interval,
     presented_fingerprint, project_of, refuse, select_of, text, uuid_in, wake, wake_probe_of,
     write_server_columns, ServerValue, COLLECTION_PROBE_KEYS,
 };
@@ -127,14 +127,7 @@ fn normalize_settings(data: &mut PgRow, connection_type: &str) -> Result<(), DbE
         data.insert("username".to_string(), username);
     }
     normalize_secrets(data)?;
-    if let Some(raw) = data.get("trustedCertificateFingerprint") {
-        let fingerprint = fingerprint_setting(raw)?;
-        data.insert("trustedCertificateFingerprint".to_string(), fingerprint);
-    }
-    if let Some(raw) = data.get("collectionIntervalInMinutes") {
-        let minutes = interval_setting(raw, INTERVAL_BOUNDS, INTERVAL_MESSAGE)?;
-        data.insert("collectionIntervalInMinutes".to_string(), minutes);
-    }
+    normalize_fingerprint_and_interval(data, INTERVAL_BOUNDS, INTERVAL_MESSAGE)?;
     Ok(())
 }
 

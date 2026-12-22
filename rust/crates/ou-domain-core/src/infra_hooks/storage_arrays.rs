@@ -19,11 +19,11 @@
 //! (`ou_model_hooks::service_references`).
 
 use super::connection_rules::{
-    as_text, check_active_tests, collect_again, fingerprint_setting, id_in, interval_setting,
-    is_given, is_true, presented_fingerprint, project_of, read_address, read_one, refuse,
-    select_of, text, uuid_in, wake, wake_probe_of, what_moved, write_server_columns, AddressFault,
-    Moved, SecretBinding, ServerValue, COLLECTION_PROBE_KEYS, MAX_ACTIVE_TESTS_PER_PROJECT,
-    TOO_MANY_TESTS_MESSAGE,
+    as_text, check_active_tests, collect_again, fingerprint_setting, id_in, is_given, is_true,
+    normalize_fingerprint_and_interval, normalize_trimmed_text_field, presented_fingerprint,
+    project_of, read_address, read_one, refuse, select_of, text, uuid_in, wake, wake_probe_of,
+    what_moved, write_server_columns, AddressFault, Moved, SecretBinding, ServerValue,
+    COLLECTION_PROBE_KEYS, MAX_ACTIVE_TESTS_PER_PROJECT, TOO_MANY_TESTS_MESSAGE,
 };
 use crate::probe_pending_work::feature;
 use async_trait::async_trait;
@@ -265,34 +265,24 @@ fn normalize_settings(
         let address = normalize_address(&as_text(address), collector).map_err(refuse)?;
         data.insert("address".to_string(), Value::String(address.url));
     }
-    if let Some(username) = data.get("username").filter(|value| !value.is_null()) {
-        let username = js::trim(&as_text(username)).to_string();
-        if js::length(&username) > MAX_USERNAME_LENGTH {
-            return Err(refuse(format!(
-                "The user name may be at most {MAX_USERNAME_LENGTH} characters."
-            )));
-        }
-        let value = if username.is_empty() {
-            Value::Null
-        } else {
-            Value::String(username)
-        };
-        data.insert("username".to_string(), value);
-    }
+    normalize_trimmed_text_field(
+        data,
+        "username",
+        Some((
+            MAX_USERNAME_LENGTH,
+            &format!("The user name may be at most {MAX_USERNAME_LENGTH} characters."),
+        )),
+    )?;
     if text(data, "password").is_some_and(|password| js::length(password) > MAX_PASSWORD_LENGTH) {
         return Err(refuse(format!(
             "The password may be at most {MAX_PASSWORD_LENGTH} characters."
         )));
     }
-    if let Some(raw) = data.get("trustedCertificateFingerprint") {
-        let fingerprint = fingerprint_setting(raw)?;
-        data.insert("trustedCertificateFingerprint".to_string(), fingerprint);
-    }
-    if let Some(raw) = data.get("collectionIntervalInMinutes") {
-        let bounds = (collector.min_minutes, collector.max_minutes);
-        let minutes = interval_setting(raw, bounds, &interval_message(collector))?;
-        data.insert("collectionIntervalInMinutes".to_string(), minutes);
-    }
+    normalize_fingerprint_and_interval(
+        data,
+        (collector.min_minutes, collector.max_minutes),
+        &interval_message(collector),
+    )?;
     Ok(())
 }
 

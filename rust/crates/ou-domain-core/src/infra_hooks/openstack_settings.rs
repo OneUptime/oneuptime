@@ -5,7 +5,8 @@
 //! of two kinds with one secret, bound to where it was entered for.
 
 use super::connection_rules::{
-    interval_setting, normalize_fingerprint, read_address, refuse, text, words_in, AddressFault,
+    interval_setting, normalize_dedup_fingerprints, normalize_fingerprint, read_address, refuse,
+    text, words_in, AddressFault,
 };
 use ou_db_pg::{DbError, PgRow};
 use ou_model_hooks::js;
@@ -155,16 +156,10 @@ pub(super) fn normalize_fingerprints(value: Option<&Value>) -> Result<Vec<String
         Some(Value::Array(items)) => items.as_slice(),
         Some(single) => std::slice::from_ref(single),
     };
-    let mut fingerprints: Vec<String> = Vec::new();
-    for item in items {
-        let fingerprint = item
-            .as_str()
-            .and_then(normalize_fingerprint)
-            .ok_or_else(|| refuse("A trusted certificate fingerprint must be a SHA-256 fingerprint: 64 hexadecimal characters, such as AB:CD:EF:... ."))?;
-        if !fingerprints.contains(&fingerprint) {
-            fingerprints.push(fingerprint);
-        }
-    }
+    let fingerprints = normalize_dedup_fingerprints(
+        items,
+        "A trusted certificate fingerprint must be a SHA-256 fingerprint: 64 hexadecimal characters, such as AB:CD:EF:... .",
+    )?;
     if fingerprints.len() > MAX_TRUSTED_CERTIFICATES {
         return Err(refuse(format!(
             "One cloud can trust at most {MAX_TRUSTED_CERTIFICATES} certificates."

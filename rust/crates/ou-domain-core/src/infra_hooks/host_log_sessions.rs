@@ -74,12 +74,6 @@ const ENDED: &str = "Ended";
 /// `HOST_LOG_SESSION_ACTIVE_STATUSES`: waiting or running.
 const ACTIVE_STATUSES: &[&str] = &[REQUESTED, AWAITING_APPROVAL, STARTING, COLLECTING];
 
-fn root_no_hooks() -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.ignore_hooks = true;
-    props
-}
-
 fn timestamp(row: &PgRow, key: &str) -> Option<DateTime<Utc>> {
     row.get(key)
         .and_then(Value::as_str)
@@ -200,7 +194,7 @@ async fn active_sessions(ctx: HookContext<'_>, host: &str) -> Result<Vec<PgRow>,
             Some(&sort),
             0,
             MAX_SESSIONS_FOR_DEVICE,
-            &root_no_hooks(),
+            &InteractionProps::root_no_hooks(),
             false,
         )
         .await?;
@@ -278,7 +272,7 @@ impl ModelHooks for HostLogSessionHooks {
                 None,
                 0,
                 1,
-                &root_no_hooks(),
+                &InteractionProps::root_no_hooks(),
                 false,
             )
             .await?;

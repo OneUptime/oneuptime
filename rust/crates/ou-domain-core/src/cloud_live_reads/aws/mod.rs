@@ -41,6 +41,7 @@ pub(super) use crate::cloud_reads::aws_cloudwatch::{CloudWatch, Dimension, Metri
 pub(super) use crate::cloud_savings::aws::{error_code, read_query, AwsKeys};
 pub(super) use crate::cloud_savings::cloud::{CloudError, FailureKind};
 pub(super) use crate::cloud_savings::clouds::Clouds;
+pub(super) use crate::cloud_shared::{number_of as read_number, read_text};
 pub(super) use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 pub(super) use ou_resource_policy::cloud_catalog::{
     get_cloud_integer_flag, get_cloud_resource_kind, CloudParamValue, CloudProvider,
@@ -227,24 +228,6 @@ fn read_object(value: Option<&Value>) -> &Map<String, Value> {
 /// `readArray`: an array read off the cloud's JSON; none for anything else.
 fn read_array(value: Option<&Value>) -> &[Value] {
     value.and_then(Value::as_array).map_or(&[], Vec::as_slice)
-}
-
-/// `readText`: a string, trimmed; "" for anything else.
-fn read_text(value: Option<&Value>) -> String {
-    match value {
-        Some(Value::String(text)) => js_trim(text).to_string(),
-        _ => String::new(),
-    }
-}
-
-/// `readNumber`: a number off AWS's JSON or XML text; `None` when it is none.
-fn read_number(value: Option<&Value>) -> Option<f64> {
-    let number = match value {
-        Some(Value::Number(number)) => number.as_f64(),
-        Some(Value::String(text)) if !js_trim(text).is_empty() => js_trim(text).parse::<f64>().ok(),
-        _ => None,
-    };
-    number.filter(|number| number.is_finite())
 }
 
 /// `Date.parse`: epoch milliseconds, `NaN` when the text is no time.
@@ -523,71 +506,84 @@ impl AwsLiveRead<'_> {
         let text = called(&format!("{service}:{action}"), not_found, result)?;
         read_xml_answer(&text, action)
     }
+}
 
+/// Operation metadata for an AWS JSON protocol call.
+pub(super) struct AwsJsonOp<'a> {
+    pub(super) service: &'a str,
+    pub(super) region: &'a str,
+    pub(super) target: &'a str,
+    pub(super) json_version: &'a str,
+    pub(super) permission: &'a str,
+}
+
+/// Operation metadata for an AWS REST GET call.
+pub(super) struct AwsRestOp<'a> {
+    pub(super) service: &'a str,
+    pub(super) region: &'a str,
+    pub(super) path: &'a str,
+    pub(super) permission: &'a str,
+    pub(super) step: &'a str,
+}
+
+impl<'a> AwsLiveRead<'a> {
     /// A JSON protocol call (ECS, SQS, CloudTrail, Service Quotas, CloudWatch Logs).
-    #[allow(clippy::too_many_arguments)]
-    async fn json(
+    pub(super) async fn json(
         &self,
-        service: &str,
-        region: &str,
-        target: &str,
-        json_version: &str,
+        op: &AwsJsonOp<'_>,
         body: &Value,
-        permission: &str,
         not_found: NotFoundRecogniser<'_>,
     ) -> Result<Value, LiveReadFailure> {
-        let action = target
+        let action = op
+            .target
             .rsplit('.')
             .next()
             .filter(|action| !action.is_empty())
-            .unwrap_or(target);
-        let step = format!("{action} request in {region}");
+            .unwrap_or(op.target);
+        let step = format!("{action} request in {}", op.region);
         let result = send_json(
             self.clouds,
             self.keys,
             JsonCall {
-                service,
-                region,
-                target,
+                service: op.service,
+                region: op.region,
+                target: op.target,
                 step: &step,
-                json_version,
+                json_version: op.json_version,
                 provider_title: PROVIDER_TITLE,
             },
             body,
             self.budget,
         )
         .await;
-        called(permission, not_found, result)
+        called(op.permission, not_found, result)
     }
 
     /// A REST call (Lambda): a GET, signed with the same Signature Version 4 signer, the query in
     /// the signature, asked again when throttled.
-    #[allow(clippy::too_many_arguments)]
-    async fn rest_get(
+    pub(super) async fn rest_get(
         &self,
-        service: &str,
-        region: &str,
-        path: &str,
+        op: &AwsRestOp<'_>,
         query: &[(&str, String)],
-        permission: &str,
-        step: &str,
         not_found: NotFoundRecogniser<'_>,
     ) -> Result<Value, LiveReadFailure> {
         let result = read_rest(
             self.clouds,
             self.keys,
-            service,
-            region,
-            path,
+            op.service,
+            op.region,
+            op.path,
             query,
-            step,
+            op.step,
             PROVIDER_TITLE,
             self.budget,
         )
         .await;
-        called(permission, not_found, result)
+        called(op.permission, not_found, result)
     }
+}
 
+impl<'a> AwsLiveRead<'a> {
     fn header(&self, calls: &[&str], subject: &str) -> LiveReadText {
         LiveReadText::new(live_header("AWS", &self.at, calls, subject))
     }

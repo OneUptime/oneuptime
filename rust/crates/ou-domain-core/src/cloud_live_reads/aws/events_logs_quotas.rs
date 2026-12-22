@@ -1,5 +1,14 @@
 use super::*;
 
+/// Window and filter parameters for paging CloudWatch Logs backwards from `end_ms`.
+pub(super) struct LogPageWindow<'a> {
+    pub(super) group: &'a AwsLogGroup,
+    pub(super) start_ms: f64,
+    pub(super) end_ms: f64,
+    pub(super) pattern: &'a str,
+    pub(super) limit: usize,
+}
+
 impl AwsLiveRead<'_> {
     // ---- recent-events ----------------------------------------------------------------------
 
@@ -298,12 +307,14 @@ impl AwsLiveRead<'_> {
                 }
                 let answer = self
                     .json(
-                        "cloudtrail",
-                        &region,
-                        CLOUDTRAIL_LOOKUP_TARGET,
-                        "1.1",
+                        &AwsJsonOp {
+                            service: "cloudtrail",
+                            region: &region,
+                            target: CLOUDTRAIL_LOOKUP_TARGET,
+                            json_version: "1.1",
+                            permission: "cloudtrail:LookupEvents",
+                        },
                         &body,
-                        "cloudtrail:LookupEvents",
                         None,
                     )
                     .await?;
@@ -563,12 +574,14 @@ impl AwsLiveRead<'_> {
             }
             let answer = self
                 .json(
-                    "servicequotas",
-                    region,
-                    SERVICE_QUOTAS_TARGET,
-                    "1.1",
+                    &AwsJsonOp {
+                        service: "servicequotas",
+                        region,
+                        target: SERVICE_QUOTAS_TARGET,
+                        json_version: "1.1",
+                        permission: "servicequotas:ListServiceQuotas",
+                    },
                     &body,
-                    "servicequotas:ListServiceQuotas",
                     Some(&not_found),
                 )
                 .await?;
@@ -769,14 +782,17 @@ impl AwsLiveRead<'_> {
             "task definition {} in {region}",
             last_segment(&task_definition)
         ));
+        let target = format!("{ECS_TARGET_PREFIX}.DescribeTaskDefinition");
         let answer = self
             .json(
-                "ecs",
-                &region,
-                &format!("{ECS_TARGET_PREFIX}.DescribeTaskDefinition"),
-                "1.1",
+                &AwsJsonOp {
+                    service: "ecs",
+                    region: &region,
+                    target: &target,
+                    json_version: "1.1",
+                    permission: "ecs:DescribeTaskDefinition",
+                },
                 &json!({ "taskDefinition": task_definition }),
-                "ecs:DescribeTaskDefinition",
                 Some(&not_found),
             )
             .await?;
@@ -826,14 +842,17 @@ impl AwsLiveRead<'_> {
             if is_cluster { "cluster" } else { "instance" },
             self.part("name")
         );
+        let target = format!("{LOGS_TARGET_PREFIX}.DescribeLogGroups");
         let answer = self
             .json(
-                "logs",
-                &region,
-                &format!("{LOGS_TARGET_PREFIX}.DescribeLogGroups"),
-                "1.1",
+                &AwsJsonOp {
+                    service: "logs",
+                    region: &region,
+                    target: &target,
+                    json_version: "1.1",
+                    permission: "logs:DescribeLogGroups",
+                },
                 &json!({ "logGroupNamePrefix": prefix, "limit": 50 }),
-                "logs:DescribeLogGroups",
                 None,
             )
             .await?;
@@ -931,14 +950,17 @@ impl AwsLiveRead<'_> {
             body["filterPattern"] = Value::from(pattern);
         }
         let not_found = not_found_in(format!("log group {} in {}", group.name, group.region));
+        let target = format!("{LOGS_TARGET_PREFIX}.FilterLogEvents");
         let answer = self
             .json(
-                "logs",
-                &group.region,
-                &format!("{LOGS_TARGET_PREFIX}.FilterLogEvents"),
-                "1.1",
+                &AwsJsonOp {
+                    service: "logs",
+                    region: &group.region,
+                    target: &target,
+                    json_version: "1.1",
+                    permission: "logs:FilterLogEvents",
+                },
                 &body,
-                "logs:FilterLogEvents",
                 Some(&not_found),
             )
             .await?;
@@ -983,11 +1005,13 @@ impl AwsLiveRead<'_> {
         let mut complete = true;
         match self
             .read_newest_pages(
-                group,
-                start_ms,
-                end_ms,
-                pattern,
-                limit,
+                &LogPageWindow {
+                    group,
+                    start_ms,
+                    end_ms,
+                    pattern,
+                    limit,
+                },
                 &mut found,
                 &mut complete,
             )
@@ -1000,17 +1024,19 @@ impl AwsLiveRead<'_> {
         Ok((Self::newest(found, limit), complete))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn read_newest_pages(
         &self,
-        group: &AwsLogGroup,
-        start_ms: f64,
-        end_ms: f64,
-        pattern: &str,
-        limit: usize,
+        window: &LogPageWindow<'_>,
         found: &mut Vec<AwsLogEvent>,
         complete: &mut bool,
     ) -> Result<(), LiveReadFailure> {
+        let LogPageWindow {
+            group,
+            start_ms,
+            end_ms,
+            pattern,
+            limit,
+        } = *window;
         let (first, more) = self
             .filter_log_page(group, start_ms, end_ms, pattern)
             .await?;

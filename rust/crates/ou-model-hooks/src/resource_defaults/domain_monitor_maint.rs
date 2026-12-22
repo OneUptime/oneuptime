@@ -479,7 +479,7 @@ pub(super) async fn resolve_probe_ids_for_new_monitor(
     let Some(probe_table) = find_table("Probe") else {
         return Ok(Vec::new());
     };
-    let no_hooks = root_no_hooks();
+    let no_hooks = InteractionProps::root_no_hooks();
 
     if let Some(selected) = selected_probe_ids {
         if selected.is_empty() {

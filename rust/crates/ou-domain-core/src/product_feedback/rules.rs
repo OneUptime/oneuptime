@@ -13,6 +13,7 @@
 //! ids and the product version - nothing else: no person, no project, no
 //! address ([`read_product_feedback_submission`]).
 
+pub use crate::cloud_shared::js_number;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use ou_config::js;
 use serde_json::{json, Map, Value};
@@ -575,16 +576,6 @@ pub fn decide_feedback_question(question: &FeedbackQuestion<'_>) -> FeedbackQues
 // ---------------------------------------------------------------------------
 // The Admin Dashboard's summary
 // ---------------------------------------------------------------------------
-
-/// A number as JavaScript's `JSON.stringify` writes it: a whole one without
-/// a fraction.
-pub fn js_number(value: f64) -> Value {
-    if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
-        json!(value as i64)
-    } else {
-        json!(value)
-    }
-}
 
 /// The fields the summary reads from each answer (`ProductFeedbackSummaryRow`).
 #[derive(Debug, Clone, PartialEq, Eq)]

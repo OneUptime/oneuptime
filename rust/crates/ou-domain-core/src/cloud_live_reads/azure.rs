@@ -26,6 +26,7 @@ use crate::cloud_costs::records::{ReadBudget, ReadError};
 use crate::cloud_reads::azure_inventory::kql_string_literal;
 use crate::cloud_savings::cloud::{scrub, CloudError, ConnectionSettings, URI_COMPONENT};
 use crate::cloud_savings::clouds::Clouds;
+use crate::cloud_shared::{number_of, read_text};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_resource_policy::cloud_catalog::{
     get_cloud_integer_flag, get_cloud_resource_kind, CloudParamValue, CloudProvider,
@@ -299,13 +300,6 @@ fn array(value: Option<&Value>) -> &[Value] {
     value.and_then(Value::as_array).map_or(&[], Vec::as_slice)
 }
 
-/// `readText`: a string, trimmed; "" for anything else.
-fn read_text(value: Option<&Value>) -> String {
-    value
-        .and_then(Value::as_str)
-        .map_or_else(String::new, |text| text.trim().to_string())
-}
-
 /// `readCloudPath`: the value at a dotted path into objects.
 fn at_path<'a>(source: Option<&'a Value>, path: &str) -> Option<&'a Value> {
     let mut current = source;
@@ -327,16 +321,6 @@ fn plain(value: Option<&Value>) -> String {
         Some(Value::Bool(flag)) => if *flag { "yes" } else { "no" }.to_string(),
         _ => String::new(),
     }
-}
-
-/// `numberOf`: a number, or a string of one.
-fn number_of(value: Option<&Value>) -> Option<f64> {
-    let numeric = match value {
-        Some(Value::Number(number)) => number.as_f64(),
-        Some(Value::String(text)) if !text.trim().is_empty() => text.trim().parse::<f64>().ok(),
-        _ => None,
-    };
-    numeric.filter(|n| n.is_finite())
 }
 
 /// `Date.parse`, as epoch milliseconds.

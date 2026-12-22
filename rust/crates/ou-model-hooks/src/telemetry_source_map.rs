@@ -130,12 +130,6 @@ struct SourceMapDeleteCarry {
     refs: Vec<(String, String, String)>,
 }
 
-fn root_no_hooks() -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.ignore_hooks = true;
-    props
-}
-
 fn sha256_hex(bytes: &[u8]) -> String {
     ou_crypto::sha256_hex(bytes)
 }
@@ -273,7 +267,7 @@ impl ModelHooks for TelemetrySourceMapHooks {
                 ctx.table,
                 count_query.clone(),
                 None,
-                &root_no_hooks(),
+                &InteractionProps::root_no_hooks(),
                 false,
             )
             .await?
@@ -291,7 +285,7 @@ impl ModelHooks for TelemetrySourceMapHooks {
                     None,
                     0,
                     ou_wire::LIMIT_MAX,
-                    &root_no_hooks(),
+                    &InteractionProps::root_no_hooks(),
                     false,
                 )
                 .await?;
@@ -388,7 +382,10 @@ impl ModelHooks for TelemetrySourceMapHooks {
                     if let Ok(id) = Uuid::parse_str(id_str) {
                         let _ = ctx
                             .service
-                            .hard_delete_by(ctx.table, DeleteBy::by_id(id, root_no_hooks()))
+                            .hard_delete_by(
+                                ctx.table,
+                                DeleteBy::by_id(id, InteractionProps::root_no_hooks()),
+                            )
                             .await;
                     }
                 }

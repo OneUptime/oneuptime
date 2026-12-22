@@ -91,12 +91,6 @@ struct ExceptionUpdateCarry {
     bumps_fingerprints_cache: bool,
 }
 
-fn root_no_hooks() -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.ignore_hooks = true;
-    props
-}
-
 fn should_hide_merged(query: &Map<String, Value>) -> bool {
     !query.contains_key("_id")
         && !query.contains_key("id")
@@ -199,7 +193,12 @@ async fn insert_activity(ctx: HookContext<'_>, draft: ExceptionActivityDraft<'_>
 
     if let Err(err) = ctx
         .service
-        .create(activity_table, row, &root_no_hooks(), vec![])
+        .create(
+            activity_table,
+            row,
+            &InteractionProps::root_no_hooks(),
+            vec![],
+        )
         .await
     {
         tracing::warn!(

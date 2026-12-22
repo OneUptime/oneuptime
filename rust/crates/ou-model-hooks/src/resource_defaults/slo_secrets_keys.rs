@@ -294,7 +294,7 @@ impl ModelHooks for ServiceLevelObjectiveHooks {
                         None,
                         0,
                         LIMIT_PER_PROJECT,
-                        &root_no_hooks(),
+                        &InteractionProps::root_no_hooks(),
                         false,
                     )
                     .await?
@@ -419,7 +419,13 @@ impl ModelHooks for ServiceLevelObjectiveHooks {
             );
             if let Err(err) = ctx
                 .service
-                .update_one_by_id(ctx.table, slo_uuid, patch, None, &root_no_hooks())
+                .update_one_by_id(
+                    ctx.table,
+                    slo_uuid,
+                    patch,
+                    None,
+                    &InteractionProps::root_no_hooks(),
+                )
                 .await
             {
                 tracing::error!(
@@ -453,7 +459,7 @@ impl ModelHooks for ServiceLevelObjectiveHooks {
                     Some(&ssort),
                     0,
                     LIMIT_PER_PROJECT,
-                    &root_no_hooks(),
+                    &InteractionProps::root_no_hooks(),
                     false,
                 )
                 .await

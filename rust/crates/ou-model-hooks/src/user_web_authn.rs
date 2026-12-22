@@ -69,12 +69,6 @@ impl UserWebAuthnHooks {
     }
 }
 
-fn root_no_hooks() -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.ignore_hooks = true;
-    props
-}
-
 #[async_trait]
 impl ModelHooks for UserWebAuthnHooks {
     async fn on_before_create(
@@ -119,7 +113,7 @@ impl ModelHooks for UserWebAuthnHooks {
                 None,
                 0,
                 1,
-                &root_no_hooks(),
+                &InteractionProps::root_no_hooks(),
                 false,
             )
             .await?;

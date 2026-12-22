@@ -279,7 +279,7 @@ impl StatusPageSubscriberHooks {
                     None,
                     0,
                     LIMIT_PER_PROJECT,
-                    &root_no_hooks(),
+                    &InteractionProps::root_no_hooks(),
                     false,
                 )
                 .await?
@@ -342,7 +342,7 @@ impl StatusPageSubscriberHooks {
                 None,
                 0,
                 LIMIT_PER_PROJECT,
-                &root_no_hooks(),
+                &InteractionProps::root_no_hooks(),
                 false,
             )
             .await?
@@ -422,7 +422,13 @@ impl ModelHooks for StatusPageSubscriberHooks {
                 cq.insert("projectId".to_string(), Value::String(project_id.clone()));
                 let count = ctx
                     .service
-                    .count_by(ctx.table, cq, None, &root_no_hooks(), false)
+                    .count_by(
+                        ctx.table,
+                        cq,
+                        None,
+                        &InteractionProps::root_no_hooks(),
+                        false,
+                    )
                     .await?
                     .count;
                 if count >= SUBSCRIBER_FREE_PLAN_LIMIT {
@@ -494,7 +500,10 @@ impl ModelHooks for StatusPageSubscriberHooks {
                 dq.insert("_id".to_string(), Value::String(old_id.clone()));
                 let _ = ctx
                     .service
-                    .delete_by(ctx.table, DeleteBy::new(dq, root_no_hooks()))
+                    .delete_by(
+                        ctx.table,
+                        DeleteBy::new(dq, InteractionProps::root_no_hooks()),
+                    )
                     .await;
             }
         }
@@ -574,7 +583,7 @@ impl ModelHooks for StatusPageSubscriberHooks {
                     None,
                     0,
                     LIMIT_PER_PROJECT,
-                    &root_no_hooks(),
+                    &InteractionProps::root_no_hooks(),
                     false,
                 )
                 .await?
@@ -1047,7 +1056,7 @@ async fn load_subscriber_page_and_project_policy(
             None,
             0,
             1,
-            &root_no_hooks(),
+            &InteractionProps::root_no_hooks(),
             false,
         )
         .await?
@@ -1092,7 +1101,7 @@ async fn load_subscriber_page_and_project_policy(
                 None,
                 0,
                 1,
-                &root_no_hooks(),
+                &InteractionProps::root_no_hooks(),
                 false,
             )
             .await?
@@ -1210,7 +1219,7 @@ async fn extract_and_validate_subscriber_contacts(
                     None,
                     0,
                     LIMIT_PER_PROJECT,
-                    &root_no_hooks(),
+                    &InteractionProps::root_no_hooks(),
                     false,
                 )
                 .await?
@@ -1291,7 +1300,7 @@ async fn collect_duplicate_or_replaced_subscribers(
             None,
             0,
             LIMIT_PER_PROJECT,
-            &root_no_hooks(),
+            &InteractionProps::root_no_hooks(),
             false,
         )
         .await?

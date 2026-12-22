@@ -321,7 +321,7 @@ impl ModelHooks for IncidentSubscriberNotificationHooks {
         let Some(carry) = on_update.carry_forward.take::<PostmortemRecheckCarry>() else {
             return Ok(());
         };
-        let no_hooks = root_no_hooks();
+        let no_hooks = InteractionProps::root_no_hooks();
 
         for id in carry.recheck_if_skipped_meanwhile {
             let mut q = Map::new();

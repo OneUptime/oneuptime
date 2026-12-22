@@ -1,309 +1,12 @@
-//! CommonMark + GFM block parser, HTML matcher, link label/destination/title
-//! scanners, and `LeafText` for `MarkdownDataUrls`.
+//! CommonMark + GFM block parser for `MarkdownDataUrls`.
 
-use super::{is_data_url, LinkDefinition};
+use super::super::{is_data_url, LinkDefinition};
+use super::scanners::parse_definition;
+use super::{
+    is_space_or_tab, normalize_label, split_lines, HtmlMatcher, LeafText, SourceLine, CODE_INDENT,
+    TAB_STOP,
+};
 use std::collections::HashMap;
-
-const TAB_STOP: usize = 4;
-const CODE_INDENT: usize = 4;
-pub(super) const MAX_LINK_LABEL_LENGTH: usize = 999;
-pub(super) const MAX_DESTINATION_PARENTHESIS_DEPTH: usize = 32;
-
-pub(super) const fn is_space_or_tab(b: u8) -> bool {
-    b == b' ' || b == b'\t'
-}
-
-pub(super) const fn is_line_ending(b: u8) -> bool {
-    b == b'\n' || b == b'\r'
-}
-
-pub(super) const fn is_whitespace(b: u8) -> bool {
-    is_space_or_tab(b) || is_line_ending(b)
-}
-
-pub(super) const fn is_ascii_punctuation(b: u8) -> bool {
-    b.is_ascii_punctuation()
-}
-
-pub(super) fn unescape_backslashes(text: &str) -> String {
-    if !text.contains('\\') {
-        return text.to_owned();
-    }
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 1 < bytes.len() && is_ascii_punctuation(bytes[i + 1]) {
-            out.push(char::from(bytes[i + 1]));
-            i += 2;
-        } else {
-            let ch = text[i..].chars().next().unwrap_or('\0');
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-    }
-    out
-}
-
-pub(super) fn normalize_label(label: &str) -> String {
-    let trimmed = label.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
-    let mut collapsed = String::with_capacity(trimmed.len());
-    let mut in_ws = false;
-    for ch in trimmed.chars() {
-        if matches!(ch, ' ' | '\t' | '\r' | '\n') {
-            if !in_ws {
-                collapsed.push(' ');
-                in_ws = true;
-            }
-        } else {
-            in_ws = false;
-            collapsed.push(ch);
-        }
-    }
-    collapsed.to_lowercase().to_uppercase()
-}
-
-#[derive(Debug, Clone, Copy)]
-struct SourceLine {
-    start: usize,
-    end: usize,
-}
-
-fn split_lines(source: &str) -> Vec<SourceLine> {
-    let bytes = source.as_bytes();
-    let mut lines = Vec::new();
-    let mut start = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'\r' {
-            lines.push(SourceLine { start, end: i });
-            i += if bytes.get(i + 1) == Some(&b'\n') {
-                2
-            } else {
-                1
-            };
-            start = i;
-        } else if bytes[i] == b'\n' {
-            lines.push(SourceLine { start, end: i });
-            i += 1;
-            start = i;
-        } else {
-            i += 1;
-        }
-    }
-    lines.push(SourceLine {
-        start,
-        end: bytes.len(),
-    });
-    lines
-}
-
-/// Forward-only cached substring search (`ForwardSearch` in Node).
-struct ForwardSearch<'a> {
-    text: &'a str,
-    needle: &'static str,
-    searched_from: Option<usize>,
-    found: Option<usize>,
-}
-
-impl<'a> ForwardSearch<'a> {
-    const fn new(text: &'a str, needle: &'static str) -> Self {
-        Self {
-            text,
-            needle,
-            searched_from: None,
-            found: None,
-        }
-    }
-
-    fn next(&mut self, from: usize) -> Option<usize> {
-        if let Some(sf) = self.searched_from {
-            if from >= sf && self.found.is_none_or(|f| from <= f) {
-                return self.found;
-            }
-        }
-        self.searched_from = Some(from);
-        self.found = self
-            .text
-            .get(from..)
-            .and_then(|s| s.find(self.needle).map(|rel| from + rel));
-        self.found
-    }
-}
-
-/// Linear-time CommonMark raw HTML tag/comment/PI/declaration/CDATA matcher.
-pub(super) struct HtmlMatcher<'a> {
-    text: &'a str,
-    limit: usize,
-    comment_end: ForwardSearch<'a>,
-    instruction_end: ForwardSearch<'a>,
-    declaration_end: ForwardSearch<'a>,
-    cdata_end: ForwardSearch<'a>,
-    closing_quotes: HashMap<usize, Option<usize>>,
-}
-
-impl<'a> HtmlMatcher<'a> {
-    pub(super) fn new(text: &'a str, limit: usize) -> Self {
-        Self {
-            text,
-            limit,
-            comment_end: ForwardSearch::new(text, "-->"),
-            instruction_end: ForwardSearch::new(text, "?>"),
-            declaration_end: ForwardSearch::new(text, ">"),
-            cdata_end: ForwardSearch::new(text, "]]>"),
-            closing_quotes: HashMap::new(),
-        }
-    }
-
-    fn byte(&self, pos: usize) -> Option<u8> {
-        (pos < self.limit).then(|| self.text.as_bytes()[pos])
-    }
-
-    fn within(&self, found: Option<usize>, len: usize) -> Option<usize> {
-        found.filter(|&f| f + len <= self.limit).map(|f| f + len)
-    }
-
-    pub(super) fn match_at(&mut self, pos: usize) -> Option<usize> {
-        let next = self.byte(pos + 1)?;
-        if next.is_ascii_alphabetic() {
-            return self.match_open_tag(pos);
-        }
-        if next == b'/' {
-            return self.match_closing_tag(pos);
-        }
-        if next == b'?' {
-            let found = self.instruction_end.next(pos + 2);
-            return self.within(found, 2);
-        }
-        if next != b'!' {
-            return None;
-        }
-        let rest = &self.text[pos..self.limit];
-        if rest.starts_with("<!--") {
-            if rest.starts_with("<!-->") {
-                return self.within(Some(pos + 4), 1);
-            }
-            if rest.starts_with("<!--->") {
-                return self.within(Some(pos + 5), 1);
-            }
-            let found = self.comment_end.next(pos + 4);
-            return self.within(found, 3);
-        }
-        if rest.starts_with("<![CDATA[") {
-            let found = self.cdata_end.next(pos + 9);
-            return self.within(found, 3);
-        }
-        if self.byte(pos + 2).is_some_and(|b| b.is_ascii_alphabetic()) {
-            let found = self.declaration_end.next(pos + 2);
-            return self.within(found, 1);
-        }
-        None
-    }
-
-    fn match_open_tag(&mut self, pos: usize) -> Option<usize> {
-        let mut idx = self.skip_tag_name(pos + 1);
-        if idx == pos + 1 {
-            return None;
-        }
-        loop {
-            let after_ws = self.skip_whitespace(idx);
-            if after_ws == idx
-                || !self
-                    .byte(after_ws)
-                    .is_some_and(Self::is_attribute_name_start)
-            {
-                idx = after_ws;
-                break;
-            }
-            idx = self.skip_attribute_name(after_ws);
-            let before_eq = self.skip_whitespace(idx);
-            if self.byte(before_eq) != Some(b'=') {
-                continue;
-            }
-            let val_start = self.skip_whitespace(before_eq + 1);
-            idx = self.skip_attribute_value(val_start)?;
-        }
-        if self.byte(idx) == Some(b'/') {
-            idx += 1;
-        }
-        (self.byte(idx) == Some(b'>')).then_some(idx + 1)
-    }
-
-    fn match_closing_tag(&self, pos: usize) -> Option<usize> {
-        let name_end = self.skip_tag_name(pos + 2);
-        if name_end == pos + 2 {
-            return None;
-        }
-        let idx = self.skip_whitespace(name_end);
-        (self.byte(idx) == Some(b'>')).then_some(idx + 1)
-    }
-
-    fn tag_name_end(&self, pos: usize) -> usize {
-        self.skip_tag_name(pos)
-    }
-
-    fn skip_tag_name(&self, pos: usize) -> usize {
-        if !self.byte(pos).is_some_and(|b| b.is_ascii_alphabetic()) {
-            return pos;
-        }
-        let mut idx = pos + 1;
-        while self
-            .byte(idx)
-            .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'-')
-        {
-            idx += 1;
-        }
-        idx
-    }
-
-    const fn is_attribute_name_start(b: u8) -> bool {
-        b.is_ascii_alphabetic() || b == b'_' || b == b':'
-    }
-
-    fn skip_attribute_name(&self, pos: usize) -> usize {
-        let mut idx = pos + 1;
-        while self
-            .byte(idx)
-            .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
-        {
-            idx += 1;
-        }
-        idx
-    }
-
-    fn skip_attribute_value(&mut self, pos: usize) -> Option<usize> {
-        let quote = self.byte(pos)?;
-        if quote == b'"' || quote == b'\'' {
-            let closing = if let Some(&cached) = self.closing_quotes.get(&pos) {
-                cached
-            } else {
-                let found = self
-                    .text
-                    .get(pos + 1..)
-                    .and_then(|s| s.find(char::from(quote)).map(|rel| pos + 1 + rel));
-                self.closing_quotes.insert(pos, found);
-                found
-            };
-            return closing.filter(|&c| c < self.limit).map(|c| c + 1);
-        }
-
-        let mut idx = pos;
-        while let Some(b) = self.byte(idx) {
-            if is_whitespace(b) || matches!(b, b'"' | b'\'' | b'=' | b'<' | b'>' | b'`') {
-                break;
-            }
-            idx += 1;
-        }
-        (idx > pos).then_some(idx)
-    }
-
-    fn skip_whitespace(&self, mut pos: usize) -> usize {
-        while self.byte(pos).is_some_and(is_whitespace) {
-            pos += 1;
-        }
-        pos
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Blocks
@@ -333,9 +36,9 @@ struct ListMarker {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct ContentLine {
-    pub(super) start: usize,
-    pub(super) end: usize,
+pub(in super::super) struct ContentLine {
+    pub(in super::super) start: usize,
+    pub(in super::super) end: usize,
 }
 
 struct Block {
@@ -354,23 +57,23 @@ struct Block {
     are_definitions_read: bool,
 }
 
-pub(super) struct InlineLeaf {
-    pub(super) lines: Vec<ContentLine>,
-    pub(super) top_level_id: usize,
-    pub(super) is_top_level_paragraph: bool,
-    pub(super) starts_with_task_marker: bool,
+pub(in super::super) struct InlineLeaf {
+    pub(in super::super) lines: Vec<ContentLine>,
+    pub(in super::super) top_level_id: usize,
+    pub(in super::super) is_top_level_paragraph: bool,
+    pub(in super::super) starts_with_task_marker: bool,
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct Definition {
-    pub(super) url: String,
+pub(in super::super) struct Definition {
+    pub(in super::super) url: String,
 }
 
-pub(super) struct DataDefinitionRecord {
-    pub(super) start: usize,
-    pub(super) end: usize,
-    pub(super) url: String,
-    pub(super) top_level_id: usize,
+pub(in super::super) struct DataDefinitionRecord {
+    pub(in super::super) start: usize,
+    pub(in super::super) end: usize,
+    pub(in super::super) url: String,
+    pub(in super::super) top_level_id: usize,
 }
 
 const HTML_BLOCK_TYPE6_TAGS: &[&str] = &[
@@ -439,12 +142,12 @@ const HTML_BLOCK_TYPE6_TAGS: &[&str] = &[
 ];
 
 #[derive(Debug, Clone, Copy)]
-struct ThematicTail {
+pub(super) struct ThematicTail {
     start: usize,
     character: u8,
 }
 
-fn get_thematic_tail(bytes: &[u8], line_start: usize, line_end: usize) -> ThematicTail {
+pub(super) fn get_thematic_tail(bytes: &[u8], line_start: usize, line_end: usize) -> ThematicTail {
     let mut start = line_end;
     let mut character = 0u8;
     while start > line_start {
@@ -463,7 +166,12 @@ fn get_thematic_tail(bytes: &[u8], line_start: usize, line_end: usize) -> Themat
     ThematicTail { start, character }
 }
 
-fn is_thematic_break_at(bytes: &[u8], pos: usize, line_end: usize, tail: ThematicTail) -> bool {
+pub(super) fn is_thematic_break_at(
+    bytes: &[u8],
+    pos: usize,
+    line_end: usize,
+    tail: ThematicTail,
+) -> bool {
     if pos >= line_end || tail.character == 0 || bytes[pos] != tail.character || pos < tail.start {
         return false;
     }
@@ -588,14 +296,14 @@ fn is_table_delimiter_cell(bytes: &[u8], start: usize, end: usize) -> bool {
     e > s && bytes[s..e].iter().all(|&b| b == b'-')
 }
 
-pub(super) struct BlockParser<'a> {
+pub(in super::super) struct BlockParser<'a> {
     source: &'a str,
     blocks: Vec<Block>,
     top_levels: Vec<usize>,
-    pub(super) leaves: Vec<InlineLeaf>,
-    pub(super) definitions: HashMap<String, Definition>,
-    pub(super) data_definitions: Vec<DataDefinitionRecord>,
-    pub(super) other_definitions: Vec<LinkDefinition>,
+    pub(in super::super) leaves: Vec<InlineLeaf>,
+    pub(in super::super) definitions: HashMap<String, Definition>,
+    pub(in super::super) data_definitions: Vec<DataDefinitionRecord>,
+    pub(in super::super) other_definitions: Vec<LinkDefinition>,
 
     tip: usize,
     old_tip: usize,
@@ -616,7 +324,7 @@ pub(super) struct BlockParser<'a> {
 }
 
 impl<'a> BlockParser<'a> {
-    pub(super) fn new(source: &'a str) -> Self {
+    pub(in super::super) fn new(source: &'a str) -> Self {
         let doc = Block {
             kind: BlockKind::Document,
             parent: None,
@@ -658,11 +366,11 @@ impl<'a> BlockParser<'a> {
         }
     }
 
-    pub(super) fn top_level_end(&self, id: usize) -> usize {
+    pub(in super::super) fn top_level_end(&self, id: usize) -> usize {
         self.top_levels[id]
     }
 
-    pub(super) fn parse(&mut self) {
+    pub(in super::super) fn parse(&mut self) {
         for line in split_lines(self.source) {
             self.incorporate_line(line);
         }
@@ -1469,357 +1177,4 @@ const fn can_contain(parent: BlockKind, child: BlockKind) -> bool {
 
 fn lists_match(a: Option<ListMarker>, b: ListMarker) -> bool {
     a.is_some_and(|lm| lm.is_ordered == b.is_ordered && lm.character == b.character)
-}
-
-// ---------------------------------------------------------------------------
-// LeafText
-// ---------------------------------------------------------------------------
-
-pub(super) struct LeafText {
-    pub(super) text: String,
-    lines: Vec<ContentLine>,
-    line_starts: Vec<usize>,
-}
-
-impl LeafText {
-    pub(super) fn new(source: &str, lines: &[ContentLine]) -> Self {
-        let mut line_starts = Vec::with_capacity(lines.len());
-        let mut text = String::new();
-        for (i, line) in lines.iter().enumerate() {
-            if i > 0 {
-                text.push('\n');
-            }
-            line_starts.push(text.len());
-            text.push_str(&source[line.start..line.end]);
-        }
-        Self {
-            text,
-            lines: lines.to_vec(),
-            line_starts,
-        }
-    }
-
-    pub(super) fn to_source(&self, pos: usize) -> usize {
-        let idx = self.line_index_of(pos);
-        let line = self.lines[idx];
-        (line.start + (pos - self.line_starts[idx])).min(line.end)
-    }
-
-    fn lines_from(&self, pos: usize) -> Vec<ContentLine> {
-        if pos >= self.text.len() {
-            return Vec::new();
-        }
-        self.lines[self.line_index_of(pos)..].to_vec()
-    }
-
-    pub(super) fn line_index_of(&self, pos: usize) -> usize {
-        let mut low = 0usize;
-        let mut high = self.line_starts.len().saturating_sub(1);
-        while low < high {
-            let mid = (low + high + 1) >> 1;
-            if self.line_starts[mid] <= pos {
-                low = mid;
-            } else {
-                high = mid - 1;
-            }
-        }
-        low
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Link labels, destinations, titles, definitions
-// ---------------------------------------------------------------------------
-
-pub(super) struct ScannedLabel {
-    pub(super) content_start: usize,
-    pub(super) content_end: usize,
-    pub(super) end: usize,
-}
-
-pub(super) fn scan_link_label(text: &str, pos: usize) -> Option<ScannedLabel> {
-    let bytes = text.as_bytes();
-    let mut idx = pos + 1;
-    let mut units = 0usize;
-
-    while idx < bytes.len() && units <= MAX_LINK_LABEL_LENGTH {
-        let b = bytes[idx];
-        if b == b'\\' && idx + 1 < bytes.len() {
-            if is_ascii_punctuation(bytes[idx + 1]) {
-                units += 2;
-                idx += 2;
-            } else {
-                units += 1;
-                idx += 1;
-            }
-            continue;
-        }
-        if b == b'[' {
-            return None;
-        }
-        if b == b']' {
-            return Some(ScannedLabel {
-                content_start: pos + 1,
-                content_end: idx,
-                end: idx + 1,
-            });
-        }
-        let ch = text[idx..].chars().next().unwrap_or('\0');
-        units += ch.len_utf16();
-        idx += ch.len_utf8();
-    }
-
-    None
-}
-
-pub(super) fn is_valid_label(text: &str, start: usize, end: usize) -> bool {
-    let bytes = text.as_bytes();
-    let mut has_content = false;
-    let mut units = 0usize;
-    let mut idx = start;
-
-    while idx < end {
-        let b = bytes[idx];
-        if b == b'\\' {
-            has_content = true;
-            if idx + 1 < end {
-                let next_ch = text[idx + 1..end].chars().next().unwrap_or('\0');
-                units += 1 + next_ch.len_utf16();
-                idx += 1 + next_ch.len_utf8();
-            } else {
-                units += 1;
-                idx += 1;
-            }
-            if units > MAX_LINK_LABEL_LENGTH {
-                return false;
-            }
-            continue;
-        }
-        if b == b'[' || b == b']' {
-            return false;
-        }
-        if !is_whitespace(b) {
-            has_content = true;
-        }
-        let ch = text[idx..end].chars().next().unwrap_or('\0');
-        units += ch.len_utf16();
-        if units > MAX_LINK_LABEL_LENGTH {
-            return false;
-        }
-        idx += ch.len_utf8();
-    }
-
-    has_content
-}
-
-pub(super) fn skip_spaces_and_tabs(bytes: &[u8], mut pos: usize) -> usize {
-    while pos < bytes.len() && is_space_or_tab(bytes[pos]) {
-        pos += 1;
-    }
-    pos
-}
-
-pub(super) fn skip_spaces_tabs_and_one_lf(bytes: &[u8], pos: usize) -> usize {
-    let mut idx = skip_spaces_and_tabs(bytes, pos);
-    if idx < bytes.len() && bytes[idx] == b'\n' {
-        idx = skip_spaces_and_tabs(bytes, idx + 1);
-    }
-    idx
-}
-
-pub(super) struct ScannedDestination {
-    pub(super) start: usize,
-    pub(super) end: usize,
-    pub(super) url: String,
-}
-
-pub(super) fn scan_destination(text: &str, pos: usize) -> Option<ScannedDestination> {
-    let bytes = text.as_bytes();
-    if bytes.get(pos) == Some(&b'<') {
-        let mut idx = pos + 1;
-        while idx < bytes.len() {
-            let b = bytes[idx];
-            if b == b'\\' && idx + 1 < bytes.len() {
-                idx += if is_ascii_punctuation(bytes[idx + 1]) {
-                    2
-                } else {
-                    1
-                };
-                continue;
-            }
-            if b == b'>' {
-                return Some(ScannedDestination {
-                    start: pos,
-                    end: idx + 1,
-                    url: unescape_backslashes(&text[pos + 1..idx]),
-                });
-            }
-            if b == b'<' || is_line_ending(b) {
-                return None;
-            }
-            idx += 1;
-        }
-        return None;
-    }
-
-    let mut idx = pos;
-    let mut depth = 0usize;
-    while idx < bytes.len() {
-        let b = bytes[idx];
-        if b == b'\\' && idx + 1 < bytes.len() && is_ascii_punctuation(bytes[idx + 1]) {
-            idx += 2;
-            continue;
-        }
-        if b == b'(' {
-            depth += 1;
-            if depth > MAX_DESTINATION_PARENTHESIS_DEPTH {
-                return None;
-            }
-        } else if b == b')' {
-            if depth == 0 {
-                break;
-            }
-            depth -= 1;
-        } else if b <= b' ' || b == 0x7f {
-            break;
-        }
-        idx += 1;
-    }
-
-    if idx == pos || depth != 0 {
-        return None;
-    }
-    Some(ScannedDestination {
-        start: pos,
-        end: idx,
-        url: unescape_backslashes(&text[pos..idx]),
-    })
-}
-
-pub(super) struct TitleScanner<'a> {
-    text: &'a str,
-    closers: HashMap<usize, Option<usize>>,
-}
-
-impl<'a> TitleScanner<'a> {
-    pub(super) fn new(text: &'a str) -> Self {
-        Self {
-            text,
-            closers: HashMap::new(),
-        }
-    }
-
-    pub(super) fn scan(&mut self, pos: usize) -> Option<usize> {
-        let bytes = self.text.as_bytes();
-        let opener = *bytes.get(pos)?;
-        if !matches!(opener, b'"' | b'\'' | b'(') {
-            return None;
-        }
-        if let Some(&remembered) = self.closers.get(&pos) {
-            return remembered;
-        }
-        let closer = if opener == b'(' { b')' } else { opener };
-        let mut end = None;
-        let mut idx = pos + 1;
-        while idx < bytes.len() {
-            let b = bytes[idx];
-            if b == b'\\' && idx + 1 < bytes.len() {
-                idx += if is_ascii_punctuation(bytes[idx + 1]) {
-                    2
-                } else {
-                    1
-                };
-                continue;
-            }
-            if b == closer {
-                end = Some(idx + 1);
-                break;
-            }
-            idx += 1;
-        }
-        self.closers.insert(pos, end);
-        end
-    }
-}
-
-struct ParsedDefinition {
-    label_start: usize,
-    label_end: usize,
-    destination_start: usize,
-    destination_end: usize,
-    url: String,
-    last_line_end: usize,
-    end: usize,
-}
-
-fn parse_definition(text: &str, pos: usize) -> Option<ParsedDefinition> {
-    let bytes = text.as_bytes();
-    let label = scan_link_label(text, pos)?;
-    if !is_valid_label(text, label.content_start, label.content_end)
-        || bytes.get(label.end) != Some(&b':')
-    {
-        return None;
-    }
-
-    let dest_start = skip_spaces_tabs_and_one_lf(bytes, label.end + 1);
-    let dest = scan_destination(text, dest_start)?;
-
-    let line_end_after = |from: usize| -> Option<usize> {
-        let e = skip_spaces_and_tabs(bytes, from);
-        (e >= bytes.len() || bytes[e] == b'\n').then_some(e)
-    };
-
-    let title_start = skip_spaces_tabs_and_one_lf(bytes, dest.end);
-    let mut last_line_end = None;
-    if title_start > dest.end {
-        if let Some(title_end) = TitleScanner::new(text).scan(title_start) {
-            last_line_end = line_end_after(title_end);
-        }
-    }
-    if last_line_end.is_none() {
-        last_line_end = line_end_after(dest.end);
-    }
-    let last_line_end = last_line_end?;
-
-    Some(ParsedDefinition {
-        label_start: label.content_start,
-        label_end: label.content_end,
-        destination_start: dest.start,
-        destination_end: dest.end,
-        url: dest.url,
-        last_line_end,
-        end: (last_line_end + 1).min(text.len()),
-    })
-}
-
-/// Whether `source[start..end]`, if placed at the start of a text, could start
-/// a non-paragraph block (`startsBlockOnItsOwn` in Node).
-pub(super) fn starts_block_on_its_own(source: &str, start: usize, end: usize) -> bool {
-    let bytes = source.as_bytes();
-    if start >= end {
-        return false;
-    }
-    let b = bytes[start];
-    if matches!(b, b'>' | b'#' | b'`' | b'~' | b'<') {
-        return true;
-    }
-    if matches!(b, b'*' | b'+' | b'-') && (start + 1 >= end || is_space_or_tab(bytes[start + 1])) {
-        return true;
-    }
-    if b.is_ascii_digit() {
-        let mut cur = start;
-        while cur < end && cur - start < 9 && bytes[cur].is_ascii_digit() {
-            cur += 1;
-        }
-        if cur < end
-            && matches!(bytes[cur], b'.' | b')')
-            && (cur + 1 >= end || is_space_or_tab(bytes[cur + 1]))
-        {
-            return true;
-        }
-    }
-    if is_thematic_break_at(bytes, start, end, get_thematic_tail(bytes, start, end)) {
-        return true;
-    }
-    bytes[start..end].contains(&b'|')
 }

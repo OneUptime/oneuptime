@@ -33,13 +33,16 @@ impl AwsLiveRead<'_> {
         } else {
             vec![("Qualifier", qualifier.clone())]
         };
+        let path = format!("/2015-03-31/functions/{function_name}/configuration");
         self.rest_get(
-            "lambda",
-            region,
-            &format!("/2015-03-31/functions/{function_name}/configuration"),
+            &AwsRestOp {
+                service: "lambda",
+                region,
+                path: &path,
+                permission: "lambda:GetFunctionConfiguration",
+                step: "GetFunctionConfiguration request",
+            },
             &query,
-            "lambda:GetFunctionConfiguration",
-            "GetFunctionConfiguration request",
             Some(&not_found),
         )
         .await
@@ -57,14 +60,17 @@ impl AwsLiveRead<'_> {
             let not_found = not_found_in(format!(
                 "Lambda alias {alias} of {function_name} in {region}"
             ));
+            let alias_path = format!("/2015-03-31/functions/{function_name}/aliases/{alias}");
             Some(
                 self.rest_get(
-                    "lambda",
-                    &region,
-                    &format!("/2015-03-31/functions/{function_name}/aliases/{alias}"),
+                    &AwsRestOp {
+                        service: "lambda",
+                        region: &region,
+                        path: &alias_path,
+                        permission: "lambda:GetAlias",
+                        step: "GetAlias request",
+                    },
                     &[],
-                    "lambda:GetAlias",
-                    "GetAlias request",
                     Some(&not_found),
                 )
                 .await?,
@@ -73,14 +79,17 @@ impl AwsLiveRead<'_> {
         if alias_answer.is_some() {
             calls.push("GetAlias");
         }
+        let concurrency_path = format!("/2019-09-30/functions/{function_name}/concurrency");
         let concurrency_read = self
             .rest_get(
-                "lambda",
-                &region,
-                &format!("/2019-09-30/functions/{function_name}/concurrency"),
+                &AwsRestOp {
+                    service: "lambda",
+                    region: &region,
+                    path: &concurrency_path,
+                    permission: "lambda:GetFunctionConcurrency",
+                    step: "GetFunctionConcurrency request",
+                },
                 &[],
-                "lambda:GetFunctionConcurrency",
-                "GetFunctionConcurrency request",
                 None,
             )
             .await;
@@ -269,15 +278,17 @@ impl AwsLiveRead<'_> {
         let not_found = not_found_in(format!("SQS queue {queue_name} in {region}"));
         let answer = self
             .json(
-                "sqs",
-                &region,
-                SQS_GET_ATTRIBUTES_TARGET,
-                "1.0",
+                &AwsJsonOp {
+                    service: "sqs",
+                    region: &region,
+                    target: SQS_GET_ATTRIBUTES_TARGET,
+                    json_version: "1.0",
+                    permission: "sqs:GetQueueAttributes",
+                },
                 &json!({
                     "QueueUrl": format!("https://{}/{account_id}/{queue_name}", aws_host("sqs", &region)),
                     "AttributeNames": ["All"],
                 }),
-                "sqs:GetQueueAttributes",
                 Some(&not_found),
             )
             .await?;
