@@ -822,3 +822,7 @@ pub async fn reroute_stranded_insights(
     .await?;
     Ok(updated.rows_affected())
 }
+
+#[cfg(test)]
+#[path = "store_tests.rs"]
+mod coverage_tests;

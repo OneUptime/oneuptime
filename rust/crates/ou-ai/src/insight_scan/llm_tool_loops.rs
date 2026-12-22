@@ -1731,3 +1731,7 @@ mod tests {
         assert!(!turns.sql.contains("attributes"), "{}", turns.sql);
     }
 }
+
+#[cfg(test)]
+#[path = "llm_tool_loops_tests.rs"]
+mod coverage_tests;

@@ -573,3 +573,7 @@ async fn warn_of_investigations(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "evaluator_tests.rs"]
+mod coverage_tests;

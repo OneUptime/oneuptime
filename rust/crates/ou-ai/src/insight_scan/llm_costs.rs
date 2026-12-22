@@ -1905,3 +1905,7 @@ mod tests {
         assert!(!week.sql.contains("NOT IN"));
     }
 }
+
+#[cfg(test)]
+#[path = "llm_costs_tests.rs"]
+mod coverage_tests;

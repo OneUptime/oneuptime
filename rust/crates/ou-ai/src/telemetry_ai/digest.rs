@@ -582,3 +582,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "digest_tests.rs"]
+mod coverage_tests;

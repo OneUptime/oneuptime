@@ -901,3 +901,7 @@ mod tests {
         assert!(rum.contains("ORDER BY version DESC LIMIT 1 BY projectId, sessionId) LIMIT 20000"));
     }
 }
+
+#[cfg(test)]
+#[path = "cohorts_tests.rs"]
+mod coverage_tests;

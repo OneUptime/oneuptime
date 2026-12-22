@@ -748,3 +748,7 @@ impl PgAiPipelinesStore {
         ))
     }
 }
+
+#[cfg(test)]
+#[path = "insights_and_security_tests.rs"]
+mod coverage_tests;

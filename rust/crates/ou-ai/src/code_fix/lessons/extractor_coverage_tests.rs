@@ -200,3 +200,53 @@ fn extractor_covers_bot_logins_removed_files_swaps_guards_commits_and_fallback()
         LessonSource::RejectedPullRequest
     );
 }
+
+#[test]
+fn strip_review_comment_noise_and_multi_removed_ai_files_paths() {
+    // Exercise short code block, long code block (>180 chars), quoted lines, @mention, markdown link
+    let long_code = "x".repeat(200);
+    let body = format!(
+        "<!-- hidden -->\n> quoted line\n@oneuptime-bot Please use ```rust\nfoo_bar()\n``` instead of ```\n{long_code}\n``` see [docs](https://example.com) **bold**."
+    );
+    let stripped = strip_review_comment_noise(&body);
+    assert!(stripped.contains("(foo_bar())"));
+    assert!(stripped.contains("docs"));
+    assert!(!stripped.contains("quoted line"));
+    assert!(!stripped.contains(&long_code));
+
+    // Multiple AI files removed at root level (no directory scopes -> fallback join ", ")
+    let ai_files = vec![
+        ChangedFile {
+            path: "alpha.rs".to_string(),
+            status: "added".to_string(),
+            ..ChangedFile::default()
+        },
+        ChangedFile {
+            path: "beta.rs".to_string(),
+            status: "added".to_string(),
+            ..ChangedFile::default()
+        },
+    ];
+    let human_files = vec![
+        ChangedFile {
+            path: "alpha.rs".to_string(),
+            status: "removed".to_string(),
+            ..ChangedFile::default()
+        },
+        ChangedFile {
+            path: "beta.rs".to_string(),
+            status: "deleted".to_string(),
+            ..ChangedFile::default()
+        },
+    ];
+    let commits = vec![CommitSnapshot {
+        sha: "h1".to_string(),
+        message: "revert stray files".to_string(),
+        author_login: Some("alice".to_string()),
+        ..CommitSnapshot::default()
+    }];
+    let lessons = extract_from_human_merged_edit(&ai_files, &human_files, &commits, meta(), &[]);
+    assert!(lessons
+        .iter()
+        .any(|l| l.summary.contains("alpha.rs, beta.rs")));
+}

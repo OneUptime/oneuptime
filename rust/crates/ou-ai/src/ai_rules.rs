@@ -1684,3 +1684,7 @@ mod tests {
         assert_eq!(telemetry_work(&[elsewhere], &service, true), None);
     }
 }
+
+#[cfg(test)]
+#[path = "ai_rules_tests.rs"]
+mod coverage_tests;

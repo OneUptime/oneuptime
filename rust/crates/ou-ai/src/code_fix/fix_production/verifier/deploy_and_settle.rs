@@ -885,3 +885,7 @@ impl FixProductionVerifier {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "deploy_and_settle_tests.rs"]
+mod coverage_tests;

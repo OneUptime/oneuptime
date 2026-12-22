@@ -2221,3 +2221,7 @@ mod tests {
         assert_eq!(short_number(Some(12.345)), "12.35");
     }
 }
+
+#[cfg(test)]
+#[path = "resource_telemetry_tests.rs"]
+mod coverage_tests;

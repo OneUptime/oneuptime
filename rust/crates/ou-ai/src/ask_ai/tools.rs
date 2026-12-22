@@ -695,3 +695,7 @@ mod tests {
         assert_eq!(citation_label("some_new_tool"), "some new tool");
     }
 }
+
+#[cfg(test)]
+#[path = "tools_tests.rs"]
+mod runtime_const_tests;

@@ -774,3 +774,7 @@ impl PgAiPipelinesStore {
         Ok(map)
     }
 }
+
+#[cfg(test)]
+#[path = "mapping_tests.rs"]
+mod coverage_tests;

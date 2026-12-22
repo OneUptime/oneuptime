@@ -1421,3 +1421,7 @@ mod tests {
         assert!(ep.primary.suppress_duplicate_fix_dispatch);
     }
 }
+
+#[cfg(test)]
+#[path = "correlator_tests.rs"]
+mod coverage_tests;

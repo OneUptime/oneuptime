@@ -1252,3 +1252,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "declared_code_change_tests.rs"]
+mod coverage_tests;

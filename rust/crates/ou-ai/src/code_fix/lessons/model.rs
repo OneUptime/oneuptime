@@ -1229,3 +1229,7 @@ pub fn rank_lessons_for_files(
     }
     ranked
 }
+
+#[cfg(test)]
+#[path = "model_tests.rs"]
+mod coverage_tests;

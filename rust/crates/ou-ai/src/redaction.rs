@@ -951,3 +951,7 @@ fn decode_once(text: &str, starts: &[usize]) -> Option<Decoding> {
     decoding.readable.push_str(&text[copied_up_to..]);
     Some(decoding)
 }
+
+#[cfg(test)]
+#[path = "redaction_tests.rs"]
+mod coverage_tests;

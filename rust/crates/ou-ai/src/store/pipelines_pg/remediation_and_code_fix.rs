@@ -1345,3 +1345,7 @@ impl PgAiPipelinesStore {
         Ok(res.rows_affected() > 0)
     }
 }
+
+#[cfg(test)]
+#[path = "remediation_and_code_fix_tests.rs"]
+mod coverage_tests;

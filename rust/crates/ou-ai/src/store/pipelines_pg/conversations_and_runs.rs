@@ -1286,3 +1286,7 @@ impl PgAiPipelinesStore {
         Ok(res.rows_affected() > 0)
     }
 }
+
+#[cfg(test)]
+#[path = "conversations_and_runs_tests.rs"]
+mod coverage_tests;
