@@ -298,6 +298,10 @@ fn cloud_account_and_platform_hooks(
             Arc::new(status_page_lists::HEADER_LINKS),
         ),
         (
+            "StatusPageFooterLink",
+            Arc::new(status_page_lists::FOOTER_LINKS),
+        ),
+        (
             "StatusPageHistoryChartBarColorRule",
             Arc::new(status_page_lists::HISTORY_CHART_BAR_COLOR_RULES),
         ),
@@ -671,6 +675,7 @@ mod tests {
             "ServiceLevelObjectiveLabelRule",
             "ServiceLevelObjectiveOwnerRule",
             "StatusPageHeaderLink",
+            "StatusPageFooterLink",
             "StatusPageHistoryChartBarColorRule",
             "UserNotificationEmailRollupSetting",
             // Notification log hooks

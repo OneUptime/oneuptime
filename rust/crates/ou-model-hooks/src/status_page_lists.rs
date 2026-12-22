@@ -24,6 +24,12 @@ pub const HEADER_LINKS: StatusPageListHooks = StatusPageListHooks {
     delete_needs_an_id: "_id should be present when deleting status page header link. Please try the delete with objectId",
 };
 
+/// The hooks of `StatusPageFooterLink` (`StatusPageFooterLinkService`, `#16634`).
+pub const FOOTER_LINKS: StatusPageListHooks = StatusPageListHooks {
+    needs_a_page: "statusPageId is required",
+    delete_needs_an_id: "_id should be present when deleting status page footer link. Please try the delete with objectId",
+};
+
 /// The hooks of `StatusPageHistoryChartBarColorRule`.
 pub const HISTORY_CHART_BAR_COLOR_RULES: StatusPageListHooks = StatusPageListHooks {
     needs_a_page: "Status Page Resource statusPageId is required",

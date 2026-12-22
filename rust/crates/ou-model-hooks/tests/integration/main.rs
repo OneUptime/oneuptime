@@ -19,6 +19,7 @@ mod monitor_owner_feeds;
 mod not_null_columns_on_create;
 mod owner_feeds;
 mod owner_picks;
+mod r3_t9_hooks;
 mod resource_ai_access;
 mod resource_defaults;
 mod resource_feeds;

@@ -236,6 +236,12 @@ async fn a_status_pages_lists_are_deleted_from_by_id() -> TestResult {
             "_id should be present when deleting status page header link. Please try the delete with objectId",
         ),
         (
+            "StatusPageFooterLink",
+            "status-page-footer-link",
+            json!({ "statusPageId": page, "title": "Docs", "link": "https://example.com/docs" }),
+            "_id should be present when deleting status page footer link. Please try the delete with objectId",
+        ),
+        (
             "StatusPageHistoryChartBarColorRule",
             "status-page-history-chart-bar-color-rule",
             json!({ "statusPageId": page, "uptimePercentGreaterThanOrEqualTo": 0, "barColor": { "_type": "Color", "value": "#ff0000" } }),

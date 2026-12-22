@@ -28,8 +28,22 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod calendar_feed;
+mod custom_field_mapping;
+mod inventory_item;
+mod measurements;
+mod network_device_role;
 mod validations_and_guards;
 
+use calendar_feed::ScheduledMaintenanceCalendarFeedHooks;
+pub use calendar_feed::SCHEDULED_MAINTENANCE_CALENDAR_FEED_EXISTS_MESSAGE;
+use custom_field_mapping::{
+    backfill_mapped_custom_field_values, validate_custom_field_mapping_on_create,
+    validate_custom_field_mapping_on_update,
+};
+use inventory_item::InventoryItemHooks;
+use measurements::{MeasurementHooks, MEASUREMENT_SPECS};
+use network_device_role::NetworkDeviceRoleHooks;
 #[cfg(test)]
 use validations_and_guards::{validate_totp_secret_value, BlockedEmailDomains};
 use validations_and_guards::{
@@ -123,6 +137,7 @@ pub const WAVE4_HOOK_TABLES: &[&str] = &[
     "IncidentMeasurement",
     "AlertMeasurement",
     "ScheduledMaintenanceMeasurement",
+    "ScheduledMaintenanceCalendarFeed",
     "Holiday",
     "UserEmail",
     "UserSMS",
@@ -201,9 +216,13 @@ pub fn register_wave4_hooks(
             component: "a Runner",
         }),
     )?;
-    for &(table, prefix) in MEASUREMENT_TABLES {
-        registry.register_additional(table, Arc::new(MeasurementHooks { prefix }))?;
+    for &spec in MEASUREMENT_SPECS {
+        registry.register_additional(spec.table_name, Arc::new(MeasurementHooks { spec }))?;
     }
+    registry.register_additional(
+        "ScheduledMaintenanceCalendarFeed",
+        Arc::new(ScheduledMaintenanceCalendarFeedHooks),
+    )?;
     registry.register_additional("Holiday", Arc::new(HolidayHooks))?;
     for &table in VERIFICATION_CODE_TABLES {
         registry.register_additional(table, Arc::new(VerificationCodeDefaultHooks))?;
@@ -282,27 +301,6 @@ fn generate_random_hex_secret() -> String {
 fn generate_six_digit_code() -> String {
     let n: u32 = rand::thread_rng().gen_range(100_000..=999_999);
     n.to_string()
-}
-
-fn slugify_key(raw: &str, max_len: usize) -> String {
-    let mut out = String::new();
-    let mut prev_sep = false;
-    for ch in raw.trim().chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            prev_sep = false;
-        } else if !prev_sep && !out.is_empty() {
-            out.push('-');
-            prev_sep = true;
-        }
-    }
-    let trimmed = out.trim_matches('-');
-    if trimmed.is_empty() {
-        let fallback = Uuid::new_v4().simple().to_string();
-        fallback.chars().take(max_len).collect()
-    } else {
-        trimmed.chars().take(max_len).collect()
-    }
 }
 
 fn snake_case_metric_name(raw: &str, max_len: usize) -> String {
@@ -555,26 +553,6 @@ impl ModelHooks for IoTDeviceCredentialHooks {
 }
 
 #[derive(Debug, Default)]
-struct NetworkDeviceRoleHooks;
-
-#[async_trait]
-impl ModelHooks for NetworkDeviceRoleHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        if is_missing_str(create_by.data.get("key")) {
-            let name = extract_str(create_by.data.get("name")).unwrap_or_default();
-            create_by
-                .data
-                .insert("key".to_string(), Value::String(slugify_key(&name, 100)));
-        }
-        Ok(OnCreate::new(create_by))
-    }
-}
-
-#[derive(Debug, Default)]
 struct RumSessionErasureRequestHooks;
 
 #[async_trait]
@@ -672,34 +650,6 @@ impl ModelHooks for DatabaseServerHooks {
             create_by.data.insert(
                 "name".to_string(),
                 Value::String(fallback.chars().take(100).collect()),
-            );
-        }
-        Ok(OnCreate::new(create_by))
-    }
-}
-
-#[derive(Debug, Default)]
-struct InventoryItemHooks;
-
-#[async_trait]
-impl ModelHooks for InventoryItemHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        if is_missing_str(create_by.data.get("entityKey")) {
-            let entity_type =
-                extract_str(create_by.data.get("entityType")).unwrap_or_else(|| "item".to_string());
-            let name = extract_str(create_by.data.get("name")).unwrap_or_default();
-            let raw = if name.trim().is_empty() {
-                format!("{}-{}", entity_type.trim(), Uuid::new_v4().simple())
-            } else {
-                format!("{}-{}", entity_type.trim(), name.trim())
-            };
-            create_by.data.insert(
-                "entityKey".to_string(),
-                Value::String(slugify_key(&raw, 100)),
             );
         }
         Ok(OnCreate::new(create_by))
@@ -819,52 +769,6 @@ impl ModelHooks for ComponentKeyGuardHooks {
     ) -> Result<OnUpdate, DbError> {
         assert_updated_component_key(&update_by.data, self.component)?;
         Ok(OnUpdate::new(update_by))
-    }
-}
-
-#[derive(Debug)]
-struct MeasurementHooks {
-    prefix: &'static str,
-}
-
-#[async_trait]
-impl ModelHooks for MeasurementHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        let key = if is_missing_str(create_by.data.get("key")) {
-            let name = extract_str(create_by.data.get("name")).unwrap_or_default();
-            let generated = slugify_key(&name, 64);
-            create_by
-                .data
-                .insert("key".to_string(), Value::String(generated.clone()));
-            generated
-        } else {
-            extract_str(create_by.data.get("key"))
-                .unwrap_or_default()
-                .trim()
-                .to_string()
-        };
-        if is_missing_str(create_by.data.get("metricName")) {
-            let metric_name = format!("{}{}", self.prefix, key);
-            create_by.data.insert(
-                "metricName".to_string(),
-                Value::String(metric_name.chars().take(100).collect()),
-            );
-        }
-        if create_by
-            .data
-            .get("backfillRequestedAt")
-            .is_none_or(Value::is_null)
-        {
-            create_by.data.insert(
-                "backfillRequestedAt".to_string(),
-                Value::String(Utc::now().to_rfc3339()),
-            );
-        }
-        Ok(OnCreate::new(create_by))
     }
 }
 
@@ -1225,11 +1129,34 @@ fn rewrite_custom_field_value(val: &Value, renames: &HashMap<String, String>) ->
 
 #[async_trait]
 impl ModelHooks for CustomFieldOptionRenameHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        validate_custom_field_mapping_on_create(ctx, &mut create_by).await?;
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let project_id = created.get("projectId").and_then(relation_id::read);
+        backfill_mapped_custom_field_values(ctx, self.postgres.as_ref(), project_id.as_deref())
+            .await;
+        Ok(created)
+    }
+
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        validate_custom_field_mapping_on_update(ctx, &mut update_by).await?;
+
         let Some(renames) = parse_renamed_dropdown_options(&update_by.misc_data_props)? else {
             return Ok(OnUpdate::new(update_by));
         };
@@ -1263,11 +1190,40 @@ impl ModelHooks for CustomFieldOptionRenameHooks {
         &self,
         ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
-        _updated_ids: &[Uuid],
+        updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let Some(carry) = on_update.carry_forward.take::<CustomFieldRenameCarry>() else {
-            return Ok(());
-        };
+        if let Some(carry) = on_update.carry_forward.take::<CustomFieldRenameCarry>() {
+            self.apply_dropdown_renames(ctx, &carry).await?;
+        }
+
+        if !updated_ids.is_empty() {
+            let mut project_id = on_update.update_by.props.normalized_tenant_id();
+            if project_id.is_none() {
+                let mut root = InteractionProps::root();
+                root.ignore_hooks = true;
+                let mut select = Map::new();
+                select.insert("projectId".to_string(), Value::Bool(true));
+                if let Some(row) = ctx
+                    .service
+                    .find_one_by_id(ctx.table, updated_ids[0], Some(&select), &root)
+                    .await?
+                {
+                    project_id = row.get("projectId").and_then(relation_id::read);
+                }
+            }
+            backfill_mapped_custom_field_values(ctx, self.postgres.as_ref(), project_id.as_deref())
+                .await;
+        }
+        Ok(())
+    }
+}
+
+impl CustomFieldOptionRenameHooks {
+    async fn apply_dropdown_renames(
+        &self,
+        ctx: HookContext<'_>,
+        carry: &CustomFieldRenameCarry,
+    ) -> Result<(), DbError> {
         let Some(target_desc) = find_table(self.target_table) else {
             return Ok(());
         };
@@ -1630,9 +1586,6 @@ mod tests {
         let code = generate_six_digit_code();
         assert_eq!(code.len(), 6);
         assert_eq!(generate_random_hex_secret().len(), 64);
-
-        assert_eq!(slugify_key("Hello World! 123", 40), "hello-world-123");
-        assert!(!slugify_key("!!!", 16).is_empty());
 
         assert_eq!(snake_case_metric_name("CPU Usage %", 40), "cpu_usage");
         assert!(snake_case_metric_name("!!!", 40).starts_with("metric_"));
