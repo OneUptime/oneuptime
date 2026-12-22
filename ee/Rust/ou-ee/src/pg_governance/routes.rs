@@ -1,12 +1,12 @@
 //! PostgreSQL/ClickHouse-backed Enterprise Governance & AdminHealth HTTP routers.
 
-use super::store_and_export::AuditExportItem;
+use super::store_and_export::{AuditExportItem, AUDIT_LOG_EXPORT_PLAN_REQUIRED_MESSAGE};
 use super::*;
 use crate::audit_export::{
     build_test_export_record, decrypt_json_secrets, deliver_audit_export_batch,
-    merge_secret_overrides,
+    merge_secret_overrides, validate_export_destination,
 };
-use crate::caller::{thrown, with_callers, Caller, EeAuth, NOT_YOUR_PROJECTS_DATA};
+use crate::caller::{thrown, with_callers, Caller, EeAuth, Session, NOT_YOUR_PROJECTS_DATA};
 use crate::governance::{
     license_required_response, refused_value, stealth_not_found, validate_branding_image_data_url,
     BrandingSettings, BRANDING_IMAGE_CSP, HELP_LINKS_NEED_A_PERSON,
@@ -317,6 +317,92 @@ async fn pg_branding_get_favicon(State(state): State<Arc<PgGovernanceApiState>>)
     .await
 }
 
+/// Who may configure, test, or inspect a project's audit log export (`AuditLogExport.ts`).
+const AUDIT_LOG_EXPORT_ADMIN_PERMISSIONS: &[&str] = &["ProjectOwner", "ProjectAdmin"];
+
+/// Configuration keys that determine where an audit log export delivers batches.
+/// Changing any of these in an unsaved `/test` override drops stored secrets so a
+/// caller cannot redirect decrypted credentials to an arbitrary endpoint (#16527).
+const AUDIT_EXPORT_TARGET_KEYS: &[&str] = &[
+    "url",
+    "endpoint",
+    "bucket",
+    "region",
+    "accountName",
+    "container",
+    "cloud",
+    "host",
+    "port",
+    "protocol",
+];
+
+fn normalized_target_field(cfg: &Map<String, Value>, key: &str) -> Option<Value> {
+    let value = cfg.get(key).filter(|v| !v.is_null())?;
+    match value.as_str() {
+        Some(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| Value::String(trimmed.to_string()))
+        }
+        None => Some(value.clone()),
+    }
+}
+
+fn audit_export_target_changed(
+    stored: &Map<String, Value>,
+    effective: &Map<String, Value>,
+) -> bool {
+    AUDIT_EXPORT_TARGET_KEYS
+        .iter()
+        .any(|key| normalized_target_field(stored, key) != normalized_target_field(effective, key))
+}
+
+async fn assert_audit_export_project_access(
+    state: &PgGovernanceApiState,
+    session: &Session,
+    project_id: Uuid,
+    require_write: bool,
+) -> Result<(), Response> {
+    if session.is_master_admin() {
+        return Ok(());
+    }
+    if require_write && session.props().is_read_only_credential {
+        return Err(thrown(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "This credential has read-only access and cannot perform write operations.",
+        ));
+    }
+    if !session.holds_any_of(AUDIT_LOG_EXPORT_ADMIN_PERMISSIONS) {
+        return Err(thrown(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "You do not have permission to manage audit log exports in this project.",
+        ));
+    }
+    if state.is_billing_enabled {
+        if session.props().is_subscription_unpaid {
+            return Err(thrown(
+                StatusCode::PAYMENT_REQUIRED,
+                "Your project subscription is unpaid. Please update your billing details.",
+            ));
+        }
+        if require_write {
+            let plan: Option<Option<String>> = sqlx::query_scalar(
+                r#"SELECT "planName" FROM "Project" WHERE _id = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(project_id)
+            .fetch_optional(&state.store.pool)
+            .await
+            .map_err(gov_db_error)?;
+            if plan.flatten().as_deref() != Some("Enterprise") {
+                return Err(thrown(
+                    StatusCode::PAYMENT_REQUIRED,
+                    AUDIT_LOG_EXPORT_PLAN_REQUIRED_MESSAGE,
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn run_audit_export_test_request(
     state: &PgGovernanceApiState,
     scope_project_id: Option<Uuid>,
@@ -355,18 +441,23 @@ async fn run_audit_export_test_request(
                 NOT_YOUR_PROJECTS_DATA,
             ));
         }
-        let mut cfg = row_cfg
+        let stored_cfg = row_cfg
             .and_then(|v| v.as_object().cloned())
             .unwrap_or_default();
+        let mut cfg = stored_cfg.clone();
         if let Some(patch_cfg) = body["config"].as_object() {
             for (k, v) in patch_cfg {
                 cfg.insert(k.clone(), v.clone());
             }
         }
-        let stored_sec =
-            decrypt_json_secrets(row_sec.as_deref(), &enc_secret, prev_secret.as_deref())
-                .map_err(bad_request_str)?;
-        let merged_sec = merge_secret_overrides(&stored_sec, body["secrets"].as_object());
+        let merged_sec = if audit_export_target_changed(&stored_cfg, &cfg) {
+            merge_secret_overrides(&Map::new(), body["secrets"].as_object())
+        } else {
+            let stored_sec =
+                decrypt_json_secrets(row_sec.as_deref(), &enc_secret, prev_secret.as_deref())
+                    .map_err(bad_request_str)?;
+            merge_secret_overrides(&stored_sec, body["secrets"].as_object())
+        };
         let ver = body["schemaVersion"]
             .as_u64()
             .map(|n| u8::try_from(n.clamp(1, 3)).unwrap_or(3))
@@ -391,6 +482,10 @@ async fn run_audit_export_test_request(
             .unwrap_or(3);
         (dest_type.to_string(), cfg, sec, ver)
     };
+
+    if let Err(err) = validate_export_destination(&dest_type, &config, &secrets) {
+        return Ok(thrown(StatusCode::BAD_REQUEST, &err.message));
+    }
 
     let now = Utc::now();
     let test_record = build_test_export_record(scope_project_id, schema_version, now);
@@ -418,7 +513,7 @@ async fn run_audit_export_test_request(
         )
             .into_response()),
         Err(err) => Ok((
-            StatusCode::BAD_REQUEST,
+            StatusCode::OK,
             Json(serde_json::json!({
                 "ok": false,
                 "isSuccessful": false,
@@ -441,13 +536,14 @@ async fn pg_audit_export_project_test(
 ) -> Result<Response, Response> {
     let session = caller.signed_in().await?;
     let project_id_str = session.assert_authenticated_project_member()?;
+    let project_id = parse_project_uuid(project_id_str)?;
+    assert_audit_export_project_access(&state, &session, project_id, true).await?;
     if !state
         .can_configure_feature(EnterpriseFeature::AuditLogs, Utc::now())
         .await
     {
         return Ok(license_required_response());
     }
-    let project_id = parse_project_uuid(project_id_str)?;
     run_audit_export_test_request(&state, Some(project_id), &raw_body).await
 }
 
@@ -488,7 +584,7 @@ async fn entries_lost_at_response(
         StatusCode::OK,
         Json(serde_json::json!({
             "entriesLostAt": entries_lost_at.map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true)),
-            "entriesLostReadAt": now.to_rfc3339_opts(SecondsFormat::Millis, true),
+            "readAt": now.to_rfc3339_opts(SecondsFormat::Millis, true),
         })),
     )
         .into_response())
@@ -501,13 +597,14 @@ async fn pg_audit_export_project_lost_at(
 ) -> Result<Response, Response> {
     let session = caller.signed_in().await?;
     let project_id_str = session.assert_authenticated_project_member()?;
+    let project_id = parse_project_uuid(project_id_str)?;
+    assert_audit_export_project_access(&state, &session, project_id, false).await?;
     if !state
         .is_feature_active(EnterpriseFeature::AuditLogs, Utc::now())
         .await
     {
         return Ok(license_required_response());
     }
-    let project_id = parse_project_uuid(project_id_str)?;
     let export_id = parse_export_id(&raw_body)?;
     let item = state
         .store

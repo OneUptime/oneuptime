@@ -15,6 +15,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
+use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::saas_analytics::{
     BillingInvoicePaidReport, BillingSubscriptionEndedReport, SaasAnalytics,
@@ -100,12 +101,33 @@ impl NotificationBillingMailer {
         Self { service }
     }
 
-    /// Builds a production mailer over PostgreSQL `GlobalConfig` / `GLOBAL_EMAIL_*` settings.
+    /// Builds a production mailer over PostgreSQL `GlobalConfig` / `GLOBAL_EMAIL_*` settings,
+    /// decrypting stored email credentials with `ENCRYPTION_SECRET` / `ENCRYPTION_SECRET_PREVIOUS`.
     pub fn from_env(
         pool: PgPool,
         env: &EnvSource,
         cache: Option<Arc<dyn CacheBackend>>,
         dashboard_url: &str,
+    ) -> Self {
+        let pg_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool, None)),
+            PgServiceConfig {
+                encryption_secret: env.encryption_secret_or_default(),
+                previous_encryption_secret: env.previous_encryption_secret(),
+                ..PgServiceConfig::default()
+            },
+        ));
+        Self::from_service(pg_service, env, cache, dashboard_url, None)
+    }
+
+    /// Builds a production mailer over an existing server [`PgService`] (carrying the server's
+    /// real encryption keys, hooks, and emitters) and optional live [`EnterpriseFeatures`].
+    pub fn from_service(
+        pg_service: Arc<PgService>,
+        env: &EnvSource,
+        cache: Option<Arc<dyn CacheBackend>>,
+        dashboard_url: &str,
+        enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
     ) -> Self {
         let mut warnings = Vec::new();
         let billing_enabled = env.parse_switch("BILLING_ENABLED", false, false, &mut warnings);
@@ -117,11 +139,11 @@ impl NotificationBillingMailer {
         );
         let cache_backend: Arc<dyn CacheBackend> =
             cache.unwrap_or_else(|| Arc::new(LocalCacheBackend::new(64)));
-        let pg_service = Arc::new(PgService::new(
-            Arc::new(SqlxPgExecutor::new(pool, None)),
-            PgServiceConfig::default(),
-        ));
-        let store = Arc::new(PgEmailStore::new(pg_service));
+        let mut email_store = PgEmailStore::new(pg_service);
+        if let Some(features) = enterprise_features {
+            email_store = email_store.with_enterprise_features(features);
+        }
+        let store = Arc::new(email_store);
         let transports = Arc::new(ProviderMailTransports::new(
             cache_backend,
             EgressPolicy::new(block_private),

@@ -8,7 +8,7 @@ use crate::billing::{
     StripeInvoiceEmailDetails, StripeWebhookEvent, SubscriptionPlans, NO_PAYMENT_METHODS_MESSAGE,
     PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS,
 };
-use crate::caller::{thrown, unexplained, with_callers, Caller, EeAuth};
+use crate::caller::{thrown, thrown_error, unexplained, with_callers, Caller, EeAuth};
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -22,6 +22,9 @@ use ou_auth::crypto_tokens::{
 use ou_base_api::session_token::is_valid_email;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::CacheBackend;
+use ou_db_pg::{
+    find_table, DeleteBy, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor,
+};
 use ou_runtime::app_metrics::access::{count_billing_webhook, BillingWebhookOutcome};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
@@ -298,6 +301,8 @@ pub struct PgBillingApiState {
     /// Signing key verifying `JsonWebTokenPurpose::Reseller` bearer tokens
     /// issued by `POST /identity/reseller/auth/:resellerId`.
     pub token_signing_key: TokenSigningKey,
+    /// Server [`PgService`] used to delete refunded reseller projects through model hooks.
+    pub pg_service: Arc<PgService>,
 }
 
 impl PgBillingApiState {
@@ -309,6 +314,10 @@ impl PgBillingApiState {
         provider: Option<Arc<dyn BillingProvider>>,
         store: Arc<PgBillingStore>,
     ) -> Self {
+        let pg_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(store.pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
         Self {
             is_billing_enabled,
             webhook_secret: webhook_secret.into(),
@@ -321,7 +330,14 @@ impl PgBillingApiState {
             marketing_events: Arc::new(LoggingMarketingEventSink),
             dashboard_url: String::new(),
             token_signing_key: TokenSigningKey::from_encryption_secret(None),
+            pg_service,
         }
+    }
+
+    /// Attaches the server [`PgService`] (with registered model hooks) for project lifecycle mutations.
+    pub fn with_pg_service(mut self, pg_service: Arc<PgService>) -> Self {
+        self.pg_service = pg_service;
+        self
     }
 
     /// Attaches a shared cache backend (`ValkeyCacheBackend` or `LocalCacheBackend`).
@@ -1462,17 +1478,29 @@ async fn execute_reseller_plan_action(
             }
         }
         "refund" => {
-            sqlx::query(
-                r#"UPDATE "Project"
-                   SET "deletedAt" = NOW(), "updatedAt" = NOW()
+            let project_id: Option<Uuid> = sqlx::query_scalar(
+                r#"SELECT _id
+                   FROM "Project"
                    WHERE "resellerLicenseId" = $1
                      AND "resellerId" = $2
-                     AND "deletedAt" IS NULL"#,
+                     AND "deletedAt" IS NULL
+                   LIMIT 1"#,
             )
             .bind(license_key)
             .bind(reseller_obj_id)
-            .execute(&state.store.pool)
+            .fetch_optional(&state.store.pool)
             .await?;
+            if let (Some(project_id), Some(table)) = (project_id, find_table("Project")) {
+                let query = Map::from_iter([
+                    ("_id".to_string(), json!(project_id)),
+                    ("resellerLicenseId".to_string(), json!(license_key)),
+                    ("resellerId".to_string(), json!(reseller_obj_id)),
+                ]);
+                let delete = DeleteBy::new(query, InteractionProps::root());
+                if let Err(err) = state.pg_service.delete_by(table, delete).await {
+                    return Ok(thrown_error(&err));
+                }
+            }
             Ok((
                 StatusCode::OK,
                 Json(json!({ "message": "product refunded" })),
