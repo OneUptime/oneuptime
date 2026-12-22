@@ -1,3 +1,4 @@
+import { fastestRun } from "../Helpers/FastestRun";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -20,16 +21,26 @@ describe("Parse5CjsBridge linear _adoptNodes in jsdom", () => {
   test("parses 15,000 sibling divs into a template fragment in linear time", () => {
     const count: number = 15000;
     const html: string = `x${"<div>y</div>".repeat(count)}`;
-    const template: HTMLTemplateElement = document.createElement("template");
+    let childCount: number = 0;
+    let firstText: string | null = null;
+    let lastText: string | null = null;
 
-    const startedAt: number = Date.now();
-    template.innerHTML = html;
-    const elapsedMs: number = Date.now() - startedAt;
-
-    expect(template.content.childNodes.length).toBe(count + 1);
-    expect(template.content.firstChild?.textContent).toBe("x");
-    expect(template.content.lastChild?.textContent).toBe("y");
     // O(n^2) on jsdom 20 + parse5 8.1.1 took >3s for 15k siblings and >200s for 133k.
+    const elapsedMs: number = fastestRun({
+      run: (): void => {
+        const template: HTMLTemplateElement =
+          document.createElement("template");
+        template.innerHTML = html;
+        childCount = template.content.childNodes.length;
+        firstText = template.content.firstChild?.textContent ?? null;
+        lastText = template.content.lastChild?.textContent ?? null;
+      },
+      limitInMs: 2000,
+    }).inMs;
+
+    expect(childCount).toBe(count + 1);
+    expect(firstText).toBe("x");
+    expect(lastText).toBe("y");
     expect(elapsedMs).toBeLessThan(2000);
   });
 });
