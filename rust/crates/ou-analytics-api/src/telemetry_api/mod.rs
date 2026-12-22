@@ -18,6 +18,7 @@ pub use traces_llm::*;
 
 pub(super) use crate::base_api::{rows_to_csv, schema_table, serialize_analytics_row_for_wire};
 pub(super) use crate::caller::RequestCaller;
+pub(super) use crate::hashed_address::{self, HashedAddressSignal};
 pub(super) use crate::llm_conversations::{llm_answer_stats, llm_conversation, llm_conversations};
 pub(super) use crate::network_traffic;
 pub(super) use crate::network_traffic_api::{
@@ -60,16 +61,18 @@ pub(super) use axum::routing::{get, post};
 pub(super) use axum::{Json, Router};
 pub(super) use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 pub(super) use ou_db_ch::{
-    all_mutable_metric_names, append_attribute_filters, bare_identifier, escape_ilike_pattern,
-    format_clickhouse_datetime, is_mutable_metric_name, parse_datetime_value, rows_with_attribute,
-    validate_and_canonicalize_timezone, ChParamType, ParamOptions, QuerySettings, Statement,
+    all_mutable_metric_names, any_kept_out_of_plan, append_attribute_filters, bare_identifier,
+    escape_ilike_pattern, format_clickhouse_datetime, format_clickhouse_datetime64,
+    is_mutable_metric_name, parse_datetime_value, rows_with_attribute,
+    validate_and_canonicalize_timezone, ChParamType, FindRequest, ParamOptions, QuerySettings,
+    SortOrder, Statement, StatementGenerator, MAX_WILDCARD_PATTERNS,
 };
 pub(super) use ou_schema_ir::{find_ch_table, ChTableDescriptor};
 pub(super) use ou_telemetry::mobile_app_telemetry::STORED_APP_INSTALL_SQL;
 pub(super) use ou_wire::copy_safe_json_value;
 pub(super) use serde::Deserialize;
 pub(super) use serde_json::{json, Map, Value};
-pub(super) use std::collections::{HashMap, HashSet};
+pub(super) use std::collections::{BTreeMap, HashMap, HashSet};
 pub(super) use std::sync::Arc;
 pub(super) use tokio::task::JoinSet;
 pub(super) use uuid::Uuid;
@@ -405,19 +408,376 @@ pub fn build_telemetry_router(state: Arc<AnalyticsApiState>) -> Router {
 }
 
 // ============================================================================
-// Shared Scoping, Filtering, Parsing & SQL Building Helpers
+// Shared Scoping, Filtering, Hashed-Address Binding, Parsing & SQL Helpers
 // ============================================================================
+
+/// Active project-scoped IP scrub-hash context (`HashedAddressTokens`), supporting
+/// both the current and optional previous `ENCRYPTION_SECRET` during key rotation.
+#[derive(Debug, Clone)]
+pub(super) struct HashedAddressContext {
+    project_id: String,
+    secrets: Vec<String>,
+}
+
+impl HashedAddressContext {
+    pub(super) fn new(
+        project_id: impl Into<String>,
+        primary_secret: &str,
+        previous_secret: Option<&str>,
+    ) -> Self {
+        let mut secrets = vec![primary_secret.to_string()];
+        if let Some(prev) = previous_secret.map(str::trim).filter(|s| !s.is_empty()) {
+            if prev != primary_secret {
+                secrets.push(prev.to_string());
+            }
+        }
+        Self {
+            project_id: project_id.into(),
+            secrets,
+        }
+    }
+
+    /// Returns all distinct hashed forms of `text` across active encryption secrets.
+    pub(super) fn hashed_forms_of(&self, text: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for secret in &self.secrets {
+            if let Some(hashed) = hashed_address::hashed_form_of(secret, &self.project_id, text) {
+                if hashed != text && !out.contains(&hashed) {
+                    out.push(hashed);
+                }
+            }
+        }
+        out
+    }
+
+    /// Expands a list of exact-match string values with their hashed forms, returning
+    /// `(expanded_values, keep_out_of_plan)`.
+    pub(super) fn expand_list(&self, values: &[String]) -> (Vec<String>, bool) {
+        let mut bound = values.to_vec();
+        let mut seen: HashSet<String> = values.iter().cloned().collect();
+        for v in values {
+            for hashed in self.hashed_forms_of(v) {
+                if seen.insert(hashed.clone()) {
+                    bound.push(hashed);
+                }
+            }
+        }
+        let keep_out = any_kept_out_of_plan(&bound);
+        (bound, keep_out)
+    }
+
+    fn expand_json_strings(&self, values: &[Value]) -> Option<Vec<Value>> {
+        let mut bound = values.to_vec();
+        let mut seen: HashSet<String> = values
+            .iter()
+            .filter_map(|v| v.as_str().map(ToString::to_string))
+            .collect();
+        let mut changed = false;
+        for v in values {
+            let Some(s) = v.as_str() else {
+                continue;
+            };
+            for hashed in self.hashed_forms_of(s) {
+                if seen.insert(hashed.clone()) {
+                    bound.push(Value::String(hashed));
+                    changed = true;
+                }
+            }
+        }
+        changed.then_some(bound)
+    }
+
+    fn escape_wildcards(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        for ch in text.chars() {
+            if matches!(ch, '\\' | '*' | '?') {
+                out.push('\\');
+            }
+            out.push(ch);
+        }
+        out
+    }
+
+    /// Binds one serialized attribute filter value (`string`, `string[]`, or `{_type, value}`),
+    /// matching Node's `HashedAddressSearch.bindSerializedValue`.
+    pub(super) fn bind_serialized_value(&self, value: &Value) -> Value {
+        match value {
+            Value::String(s) => {
+                let forms = self.hashed_forms_of(s);
+                if forms.is_empty() {
+                    value.clone()
+                } else {
+                    let mut arr = Vec::with_capacity(1 + forms.len());
+                    arr.push(Value::String(s.clone()));
+                    for h in forms {
+                        arr.push(Value::String(h));
+                    }
+                    Value::Array(arr)
+                }
+            }
+            Value::Array(arr) => {
+                if arr.is_empty() {
+                    return value.clone();
+                }
+                let all_ops = arr.iter().all(|entry| {
+                    entry
+                        .as_object()
+                        .and_then(|o| o.get("_type"))
+                        .and_then(Value::as_str)
+                        .is_some()
+                });
+                if all_ops {
+                    return Value::Array(
+                        arr.iter()
+                            .map(|entry| self.bind_serialized_value(entry))
+                            .collect(),
+                    );
+                }
+                match self.expand_json_strings(arr) {
+                    Some(bound) => Value::Array(bound),
+                    None => value.clone(),
+                }
+            }
+            Value::Object(obj) => {
+                let Some(op_type) = obj.get("_type").and_then(Value::as_str) else {
+                    return value.clone();
+                };
+                let raw = obj.get("value").unwrap_or(&Value::Null);
+                match op_type {
+                    "EqualTo" | "NotEqual" => {
+                        let Some(s) = raw.as_str() else {
+                            return value.clone();
+                        };
+                        let forms = self.hashed_forms_of(s);
+                        if forms.is_empty() {
+                            return value.clone();
+                        }
+                        let mut vals = Vec::with_capacity(1 + forms.len());
+                        vals.push(Value::String(s.to_string()));
+                        for h in forms {
+                            vals.push(Value::String(h));
+                        }
+                        let target_op = if op_type == "EqualTo" {
+                            "Includes"
+                        } else {
+                            "IncludesNone"
+                        };
+                        json!({ "_type": target_op, "value": vals })
+                    }
+                    "Includes" | "IncludesNone" => {
+                        let Some(arr) = raw.as_array() else {
+                            return value.clone();
+                        };
+                        match self.expand_json_strings(arr) {
+                            Some(bound) => json!({ "_type": op_type, "value": bound }),
+                            None => value.clone(),
+                        }
+                    }
+                    "Search" | "NotContains" | "StartsWith" | "EndsWith" => {
+                        let Some(s) = raw.as_str() else {
+                            return value.clone();
+                        };
+                        let forms = self.hashed_forms_of(s);
+                        if forms.is_empty() {
+                            return value.clone();
+                        }
+                        let to_glob = |lit: &str| match op_type {
+                            "StartsWith" => format!("{}*", Self::escape_wildcards(lit)),
+                            "EndsWith" => format!("*{}", Self::escape_wildcards(lit)),
+                            _ => format!("*{}*", Self::escape_wildcards(lit)),
+                        };
+                        let mut globs = Vec::with_capacity(1 + forms.len());
+                        globs.push(to_glob(s));
+                        for h in forms {
+                            globs.push(to_glob(&h));
+                        }
+                        let target_op = if op_type == "NotContains" {
+                            "NotWildcard"
+                        } else {
+                            "Wildcard"
+                        };
+                        json!({ "_type": target_op, "value": globs })
+                    }
+                    "Wildcard" | "NotWildcard" => {
+                        let globs: Vec<Value> = match raw {
+                            Value::String(s) => vec![Value::String(s.clone())],
+                            Value::Array(arr) => arr.clone(),
+                            _ => return value.clone(),
+                        };
+                        match self.expand_json_strings(&globs) {
+                            Some(bound) if bound.len() <= MAX_WILDCARD_PATTERNS => {
+                                json!({ "_type": op_type, "value": bound })
+                            }
+                            _ => value.clone(),
+                        }
+                    }
+                    _ => value.clone(),
+                }
+            }
+            _ => value.clone(),
+        }
+    }
+
+    pub(super) fn bind_serialized_attributes(
+        &self,
+        attrs: &Map<String, Value>,
+    ) -> Map<String, Value> {
+        let mut out = Map::with_capacity(attrs.len());
+        for (k, v) in attrs {
+            out.insert(k.clone(), self.bind_serialized_value(v));
+        }
+        out
+    }
+}
+
+fn collect_json_strings(val: &Value, out: &mut Vec<String>) {
+    match val {
+        Value::String(s) if !s.is_empty() => out.push(s.clone()),
+        Value::Array(arr) => {
+            for item in arr {
+                collect_json_strings(item, out);
+            }
+        }
+        Value::Object(obj) => {
+            if obj.get("_type").and_then(Value::as_str).is_some() {
+                if let Some(inner) = obj.get("value") {
+                    collect_json_strings(inner, out);
+                }
+            } else {
+                for v in obj.values() {
+                    collect_json_strings(v, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_candidate_hashed_texts_from_obj(obj: &Map<String, Value>, out: &mut Vec<String>) {
+    for key in [
+        "bodySearchText",
+        "body",
+        "bodyContains",
+        "nameSearchText",
+        "spanName",
+        "statusMessageSearchText",
+        "messageSearchText",
+        "message",
+        "messageContains",
+        "searchText",
+        "spanNames",
+        "excludedSpanNames",
+        "spanNameSearches",
+        "statusMessages",
+        "attributes",
+        "attributeSearches",
+        "facetSearchText",
+    ] {
+        if let Some(v) = obj.get(key) {
+            collect_json_strings(v, out);
+        }
+    }
+}
+
+fn collect_candidate_hashed_texts(body: &Map<String, Value>) -> Vec<String> {
+    let mut texts = Vec::new();
+    collect_candidate_hashed_texts_from_obj(body, &mut texts);
+    for nested_key in ["exceptionMonitor", "logMonitor", "traceMonitor"] {
+        if let Some(nested) = body.get(nested_key).and_then(Value::as_object) {
+            collect_candidate_hashed_texts_from_obj(nested, &mut texts);
+        }
+    }
+    texts
+}
+
+fn bind_attributes_in_object(obj: &mut Map<String, Value>, ctx: &HashedAddressContext) {
+    if let Some(attrs) = obj.get("attributes").and_then(Value::as_object).cloned() {
+        obj.insert(
+            "attributes".into(),
+            Value::Object(ctx.bind_serialized_attributes(&attrs)),
+        );
+    }
+}
+
+/// Appends `<column_sql> ILIKE '%escaped%'` or, when `hashed` produces hashed-IP forms,
+/// `(<column_sql> ILIKE '%escaped%' OR <column_sql> ILIKE '%hashed%')` keeping both
+/// parameters out of ClickHouse's query plan/logs (`HashedAddressSearch.containsCondition`, #11623).
+pub(super) fn append_ilike_with_hashed(
+    stmt: &mut Statement,
+    column_sql: &str,
+    text: &str,
+    hashed: Option<&HashedAddressContext>,
+) {
+    let mut candidates = vec![text.to_string()];
+    if let Some(ctx) = hashed {
+        candidates.extend(ctx.hashed_forms_of(text));
+    }
+    let opts = if candidates.len() > 1 || any_kept_out_of_plan(&candidates) {
+        ParamOptions::keep_out_of_plan()
+    } else {
+        ParamOptions::plain()
+    };
+    if candidates.len() > 1 {
+        stmt.push_sql("(");
+    }
+    for (idx, candidate) in candidates.iter().enumerate() {
+        if idx > 0 {
+            stmt.push_sql(" OR ");
+        }
+        stmt.push_sql(column_sql);
+        stmt.push_sql(" ILIKE ");
+        stmt.push_text_param(&format!("%{}%", escape_ilike_pattern(candidate)), opts);
+    }
+    if candidates.len() > 1 {
+        stmt.push_sql(")");
+    }
+}
+
+/// Appends `attributes[key] ILIKE ...` with hashed-IP expansion when active.
+pub(super) fn append_attr_ilike_with_hashed(
+    stmt: &mut Statement,
+    attr_key: &str,
+    text: &str,
+    hashed: Option<&HashedAddressContext>,
+) {
+    let mut candidates = vec![text.to_string()];
+    if let Some(ctx) = hashed {
+        candidates.extend(ctx.hashed_forms_of(text));
+    }
+    let opts = if candidates.len() > 1 || any_kept_out_of_plan(&candidates) {
+        ParamOptions::keep_out_of_plan()
+    } else {
+        ParamOptions::plain()
+    };
+    if candidates.len() > 1 {
+        stmt.push_sql("(");
+    }
+    for (idx, candidate) in candidates.iter().enumerate() {
+        if idx > 0 {
+            stmt.push_sql(" OR ");
+        }
+        stmt.push_sql("attributes[");
+        stmt.push_text_param(attr_key, ParamOptions::plain());
+        stmt.push_sql("] ILIKE ");
+        stmt.push_text_param(&format!("%{}%", escape_ilike_pattern(candidate)), opts);
+    }
+    if candidates.len() > 1 {
+        stmt.push_sql(")");
+    }
+}
 
 pub(super) struct ScopedSignalRequest {
     pub(super) project_id: String,
     pub(super) service_filter: TelemetryServiceFilter,
     pub(super) resource_scopes: Vec<Value>,
+    pub(super) hashed_addresses: Option<HashedAddressContext>,
     pub(super) body: Map<String, Value>,
     pub(super) start: DateTime<Utc>,
     pub(super) end: DateTime<Utc>,
 }
 
 pub(super) async fn prepare_signal_request_with_default_hours(
+    state: &AnalyticsApiState,
     headers: &RequestCaller,
     raw_body: Value,
     sig: SignalSpec,
@@ -427,12 +787,22 @@ pub(super) async fn prepare_signal_request_with_default_hours(
         authorize_guarded_read(headers, Some(&raw_body), sig.table, "Invalid Project ID").await?;
 
     let safe = copy_safe_json_value(&raw_body);
-    let body = safe.as_object().cloned().unwrap_or_default();
+    let mut body = safe.as_object().cloned().unwrap_or_default();
 
     let requested = extract_opt_string_vec(&body, "serviceIds")
         .or_else(|| extract_opt_string_vec(&body, "telemetryServiceIds"))
         .or_else(|| extract_opt_string_vec(&body, "rumApplicationIds"))
-        .or_else(|| extract_opt_string_vec(&body, "networkDeviceIds"));
+        .or_else(|| extract_opt_string_vec(&body, "networkDeviceIds"))
+        .or_else(|| {
+            ["exceptionMonitor", "logMonitor", "traceMonitor"]
+                .iter()
+                .find_map(|nested| {
+                    body.get(*nested).and_then(Value::as_object).and_then(|o| {
+                        extract_opt_string_vec(o, "telemetryServiceIds")
+                            .or_else(|| extract_opt_string_vec(o, "serviceIds"))
+                    })
+                })
+        });
     let excluded = extract_opt_string_vec(&body, "excludedServiceIds");
     let service_filter = scope.to_service_filter(requested.as_deref(), excluded.as_deref());
 
@@ -443,12 +813,41 @@ pub(super) async fn prepare_signal_request_with_default_hours(
         resolve_resource_entity_scopes(
             body.get(RESOURCE_FILTERS_KEY),
             body.get(EXCLUDED_RESOURCE_FILTERS_KEY),
-            headers.pg_pool(),
+            state.pg_pool().or_else(|| headers.pg_pool()),
             Some(&project_id),
         )
         .await
     } else {
         Vec::new()
+    };
+
+    let hashed_addresses = if let Some(signal) = HashedAddressSignal::from_table_name(sig.table) {
+        let candidate_texts = collect_candidate_hashed_texts(&body);
+        if hashed_address::holds_any_scrubbed_address(&candidate_texts)
+            && hashed_address::project_is_hashing_addresses(
+                state.pg_pool().or_else(|| headers.pg_pool()),
+                &project_id,
+                signal,
+            )
+            .await
+        {
+            let ctx = HashedAddressContext::new(
+                project_id.clone(),
+                &state.encryption_secret(),
+                state.previous_encryption_secret().as_deref(),
+            );
+            bind_attributes_in_object(&mut body, &ctx);
+            for nested_key in ["exceptionMonitor", "logMonitor", "traceMonitor"] {
+                if let Some(nested) = body.get_mut(nested_key).and_then(Value::as_object_mut) {
+                    bind_attributes_in_object(nested, &ctx);
+                }
+            }
+            Some(ctx)
+        } else {
+            None
+        }
+    } else {
+        None
     };
 
     let now = Utc::now();
@@ -469,6 +868,7 @@ pub(super) async fn prepare_signal_request_with_default_hours(
         project_id,
         service_filter,
         resource_scopes,
+        hashed_addresses,
         body,
         start,
         end,
@@ -476,11 +876,12 @@ pub(super) async fn prepare_signal_request_with_default_hours(
 }
 
 pub(super) async fn prepare_signal_request(
+    state: &AnalyticsApiState,
     headers: &RequestCaller,
     raw_body: Value,
     sig: SignalSpec,
 ) -> Result<ScopedSignalRequest, AnalyticsApiError> {
-    prepare_signal_request_with_default_hours(headers, raw_body, sig, 1).await
+    prepare_signal_request_with_default_hours(state, headers, raw_body, sig, 1).await
 }
 
 /// The project a read of `table`'s signal names, and what of it the caller
@@ -720,7 +1121,11 @@ pub(super) fn append_common_where(
 
 /// Appends all Log viewer filter predicates (`severityTexts`, `excludedSeverityTexts`,
 /// `bodySearchText`, `traceIds`, `spanIds`, `sessionIds`).
-pub(super) fn append_log_filters(stmt: &mut Statement, body: &Map<String, Value>) {
+pub(super) fn append_log_filters(
+    stmt: &mut Statement,
+    body: &Map<String, Value>,
+    hashed: Option<&HashedAddressContext>,
+) {
     if let Some(sevs) = extract_opt_string_vec(body, "severityTexts").filter(|v| !v.is_empty()) {
         stmt.push_sql(" AND severityText IN ");
         stmt.push_text_array_param(&sevs, ParamOptions::plain());
@@ -734,15 +1139,13 @@ pub(super) fn append_log_filters(stmt: &mut Statement, body: &Map<String, Value>
     if let Some(search) = body
         .get("bodySearchText")
         .or_else(|| body.get("body"))
+        .or_else(|| body.get("bodyContains"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        stmt.push_sql(" AND body ILIKE ");
-        stmt.push_text_param(
-            &format!("%{}%", escape_ilike_pattern(search)),
-            ParamOptions::plain(),
-        );
+        stmt.push_sql(" AND ");
+        append_ilike_with_hashed(stmt, "body", search, hashed);
     }
     if let Some(tids) = extract_opt_string_vec(body, "traceIds").filter(|v| !v.is_empty()) {
         stmt.push_sql(" AND traceId IN ");
@@ -762,6 +1165,7 @@ pub(super) fn append_log_filters(stmt: &mut Statement, body: &Map<String, Value>
 pub(super) fn append_trace_filters(
     stmt: &mut Statement,
     body: &Map<String, Value>,
+    hashed: Option<&HashedAddressContext>,
 ) -> Result<(), AnalyticsApiError> {
     append_trace_status_filters(stmt, body);
 
@@ -774,12 +1178,34 @@ pub(super) fn append_trace_filters(
         stmt.push_text_array_param(&ex, ParamOptions::plain());
     }
     if let Some(names) = extract_opt_string_vec(body, "spanNames").filter(|v| !v.is_empty()) {
+        let (vals, keep_out) = match hashed {
+            Some(ctx) => ctx.expand_list(&names),
+            None => (names, false),
+        };
         stmt.push_sql(" AND name IN ");
-        stmt.push_text_array_param(&names, ParamOptions::plain());
+        stmt.push_text_array_param(
+            &vals,
+            if keep_out {
+                ParamOptions::read_by_index()
+            } else {
+                ParamOptions::plain()
+            },
+        );
     }
     if let Some(ex) = extract_opt_string_vec(body, "excludedSpanNames").filter(|v| !v.is_empty()) {
+        let (vals, keep_out) = match hashed {
+            Some(ctx) => ctx.expand_list(&ex),
+            None => (ex, false),
+        };
         stmt.push_sql(" AND name NOT IN ");
-        stmt.push_text_array_param(&ex, ParamOptions::plain());
+        stmt.push_text_array_param(
+            &vals,
+            if keep_out {
+                ParamOptions::read_by_index()
+            } else {
+                ParamOptions::plain()
+            },
+        );
     }
     if let Some(searches) =
         extract_opt_string_vec(body, "spanNameSearches").filter(|v| !v.is_empty())
@@ -789,11 +1215,7 @@ pub(super) fn append_trace_filters(
             if idx > 0 {
                 stmt.push_sql(" OR ");
             }
-            stmt.push_sql("name ILIKE ");
-            stmt.push_text_param(
-                &format!("%{}%", escape_ilike_pattern(term)),
-                ParamOptions::plain(),
-            );
+            append_ilike_with_hashed(stmt, "name", term, hashed);
         }
         stmt.push_sql(")");
     }
@@ -804,11 +1226,8 @@ pub(super) fn append_trace_filters(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        stmt.push_sql(" AND name ILIKE ");
-        stmt.push_text_param(
-            &format!("%{}%", escape_ilike_pattern(s)),
-            ParamOptions::plain(),
-        );
+        stmt.push_sql(" AND ");
+        append_ilike_with_hashed(stmt, "name", s, hashed);
     }
     if let Some(s) = body
         .get("statusMessageSearchText")
@@ -816,15 +1235,23 @@ pub(super) fn append_trace_filters(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        stmt.push_sql(" AND statusMessage ILIKE ");
-        stmt.push_text_param(
-            &format!("%{}%", escape_ilike_pattern(s)),
-            ParamOptions::plain(),
-        );
+        stmt.push_sql(" AND ");
+        append_ilike_with_hashed(stmt, "statusMessage", s, hashed);
     }
     if let Some(msgs) = extract_opt_string_vec(body, "statusMessages").filter(|v| !v.is_empty()) {
+        let (vals, keep_out) = match hashed {
+            Some(ctx) => ctx.expand_list(&msgs),
+            None => (msgs, false),
+        };
         stmt.push_sql(" AND statusMessage IN ");
-        stmt.push_text_array_param(&msgs, ParamOptions::plain());
+        stmt.push_text_array_param(
+            &vals,
+            if keep_out {
+                ParamOptions::read_by_index()
+            } else {
+                ParamOptions::plain()
+            },
+        );
     }
     if let Some(tids) = extract_opt_string_vec(body, "traceIds").filter(|v| !v.is_empty()) {
         stmt.push_sql(" AND traceId IN ");
@@ -883,13 +1310,8 @@ pub(super) fn append_trace_filters(
             validate_attribute_key(k)?;
             stmt.push_sql(" AND ");
             stmt.append(&rows_with_attribute(k));
-            stmt.push_sql(" AND attributes[");
-            stmt.push_text_param(k, ParamOptions::plain());
-            stmt.push_sql("] ILIKE ");
-            stmt.push_text_param(
-                &format!("%{}%", escape_ilike_pattern(s)),
-                ParamOptions::plain(),
-            );
+            stmt.push_sql(" AND ");
+            append_attr_ilike_with_hashed(stmt, k, s, hashed);
         }
     }
     Ok(())
@@ -897,7 +1319,11 @@ pub(super) fn append_trace_filters(
 
 /// Appends all Exception viewer filter predicates (`exceptionTypes`, `excludedExceptionTypes`,
 /// `environments`, `excludedEnvironments`, `fingerprints`, `traceIds`, `escaped`, `messageSearchText`).
-pub(super) fn append_exception_filters(stmt: &mut Statement, body: &Map<String, Value>) {
+pub(super) fn append_exception_filters(
+    stmt: &mut Statement,
+    body: &Map<String, Value>,
+    hashed: Option<&HashedAddressContext>,
+) {
     if let Some(types) = extract_opt_string_vec(body, "exceptionTypes").filter(|v| !v.is_empty()) {
         stmt.push_sql(" AND exceptionType IN ");
         stmt.push_text_array_param(&types, ParamOptions::plain());
@@ -925,29 +1351,25 @@ pub(super) fn append_exception_filters(stmt: &mut Statement, body: &Map<String, 
         stmt.push_sql(" AND traceId IN ");
         stmt.push_text_array_param(&tids, ParamOptions::plain());
     }
-    if let Some(escaped) = body
-        .get("escaped")
-        .or_else(|| body.get("unhandledOnly"))
-        .and_then(Value::as_bool)
-    {
+    if let Some(escaped) = body.get("escaped").and_then(Value::as_bool) {
         stmt.push_sql(if escaped {
             " AND escaped = true"
         } else {
             " AND (escaped = false OR isNull(escaped))"
         });
+    } else if body.get("unhandledOnly").and_then(Value::as_bool) == Some(true) {
+        stmt.push_sql(" AND escaped = true");
     }
     if let Some(msg) = body
         .get("messageSearchText")
         .or_else(|| body.get("message"))
+        .or_else(|| body.get("messageContains"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        stmt.push_sql(" AND message ILIKE ");
-        stmt.push_text_param(
-            &format!("%{}%", escape_ilike_pattern(msg)),
-            ParamOptions::plain(),
-        );
+        stmt.push_sql(" AND ");
+        append_ilike_with_hashed(stmt, "message", msg, hashed);
     }
 }
 
@@ -968,11 +1390,12 @@ pub(super) fn append_signal_filters(
     stmt: &mut Statement,
     sig: SignalSpec,
     body: &Map<String, Value>,
+    hashed: Option<&HashedAddressContext>,
 ) -> Result<(), AnalyticsApiError> {
     match sig.table {
-        "LogItemV3" => append_log_filters(stmt, body),
-        "SpanItemV3" => append_trace_filters(stmt, body)?,
-        "ExceptionItemV3" => append_exception_filters(stmt, body),
+        "LogItemV3" => append_log_filters(stmt, body, hashed),
+        "SpanItemV3" => append_trace_filters(stmt, body, hashed)?,
+        "ExceptionItemV3" => append_exception_filters(stmt, body, hashed),
         "MetricItemV3" => append_metric_filters(stmt, body),
         _ => {}
     }
@@ -1037,7 +1460,7 @@ mod tests {
         .as_object()
         .cloned()
         .unwrap_or_default();
-        assert!(append_signal_filters(&mut log_stmt, SIG_LOG, &log_body).is_ok());
+        assert!(append_signal_filters(&mut log_stmt, SIG_LOG, &log_body, None).is_ok());
 
         // Trace filters (every clause)
         let mut trace_stmt = Statement::from_sql("SELECT 1 WHERE 1=1");
@@ -1068,13 +1491,15 @@ mod tests {
         .as_object()
         .cloned()
         .unwrap_or_default();
-        assert!(append_signal_filters(&mut trace_stmt, SIG_TRACE, &trace_body).is_ok());
+        assert!(append_signal_filters(&mut trace_stmt, SIG_TRACE, &trace_body, None).is_ok());
         let mut trace_false = Statement::from_sql("SELECT 1 WHERE 1=1");
         let trace_body_false: Map<String, Value> = json!({ "hasException": false })
             .as_object()
             .cloned()
             .unwrap_or_default();
-        assert!(append_signal_filters(&mut trace_false, SIG_TRACE, &trace_body_false).is_ok());
+        assert!(
+            append_signal_filters(&mut trace_false, SIG_TRACE, &trace_body_false, None).is_ok()
+        );
 
         // Exception filters
         let mut exc_stmt = Statement::from_sql("SELECT 1 WHERE 1=1");
@@ -1091,7 +1516,7 @@ mod tests {
         .as_object()
         .cloned()
         .unwrap_or_default();
-        assert!(append_signal_filters(&mut exc_stmt, SIG_EXCEPTION, &exc_body).is_ok());
+        assert!(append_signal_filters(&mut exc_stmt, SIG_EXCEPTION, &exc_body, None).is_ok());
         append_originals_only(&mut exc_stmt, SIG_EXCEPTION);
 
         // Metric filters
@@ -1100,6 +1525,6 @@ mod tests {
             .as_object()
             .cloned()
             .unwrap_or_default();
-        assert!(append_signal_filters(&mut met_stmt, SIG_METRIC, &met_body).is_ok());
+        assert!(append_signal_filters(&mut met_stmt, SIG_METRIC, &met_body, None).is_ok());
     }
 }

@@ -1,0 +1,143 @@
+//! Loki / LogQL parser, OTel label sanitizer, pipeline executor, evaluator, and HTTP API v1.
+
+mod eval;
+mod http;
+mod labels;
+mod parser;
+mod pipeline;
+
+pub use eval::build_logql_where_sql;
+pub use labels::{detect_logql_level, label_name_of_attribute, to_logql_label_name};
+pub use parser::{parse_logql, LogMetricFn, LogPipeline, LogQLExpr};
+pub use pipeline::{apply_log_pipeline_stages, LineFilterOp, LogLineFilter, LogPipelineStage};
+
+#[cfg(test)]
+pub(super) use eval::evaluate_sliding_window_buckets;
+pub(super) use http::{
+    loki_buildinfo, loki_label_values, loki_labels, loki_query, loki_query_range, loki_series,
+    loki_text_error,
+};
+#[cfg(test)]
+pub(super) use pipeline::parse_logfmt_pairs;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::promql_loki::loki::labels::logql_labels_of;
+    use crate::promql_loki::loki::parser::{parse_logql_ast, LogQLAst};
+    use crate::promql_loki::loki::pipeline::{
+        parse_logql_bytes, parse_logql_duration_secs, run_log_unwrap, run_rich_pipeline,
+    };
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn otel_label_sanitization_and_detected_level_match_node() {
+        assert_eq!(
+            label_name_of_attribute("resource.service.name"),
+            "service_name"
+        );
+        assert_eq!(label_name_of_attribute("http.method"), "http_method");
+        assert_eq!(label_name_of_attribute("123bad-key"), "_123bad_key");
+        assert_eq!(to_logql_label_name("a.b-c"), "a_b_c");
+
+        assert_eq!(detect_logql_level(Some(13), Some("INFO")), Some("warn"));
+        assert_eq!(detect_logql_level(Some(17), None), Some("error"));
+        assert_eq!(detect_logql_level(Some(21), None), Some("fatal"));
+        assert_eq!(detect_logql_level(None, Some("WARNING")), Some("warn"));
+        assert_eq!(detect_logql_level(None, Some("CRITICAL")), Some("critical"));
+        assert_eq!(detect_logql_level(None, Some("ALERT")), Some("critical"));
+        assert_eq!(detect_logql_level(None, Some("EMERG")), Some("critical"));
+
+        // Own attribute overrides resource.* attribute with same sanitized name.
+        let attrs = json!({
+            "resource.service.name": "from-resource",
+            "service.name": "from-log",
+            "http.status_code": "502"
+        });
+        let labels = logql_labels_of(attrs.as_object(), Some(13), Some("WARNING"));
+        assert_eq!(
+            labels.get("service_name").map(String::as_str),
+            Some("from-log")
+        );
+        assert_eq!(
+            labels.get("http_status_code").map(String::as_str),
+            Some("502")
+        );
+        assert_eq!(
+            labels.get("detected_level").map(String::as_str),
+            Some("warn")
+        );
+    }
+
+    #[test]
+    fn full_logql_parser_and_pipeline_stages_match_node() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // Duration & bytes parsers
+        assert_eq!(parse_logql_duration_secs("1.5s"), Some(1.5));
+        assert_eq!(parse_logql_duration_secs("250ms"), Some(0.25));
+        assert_eq!(parse_logql_duration_secs("1h30m"), Some(5400.0));
+        assert_eq!(parse_logql_bytes("1KiB"), Some(1024.0));
+        assert_eq!(parse_logql_bytes("20MB"), Some(20_000_000.0));
+
+        // Binary metric expr, nested aggs, offset, all 6 newly added range aggs, unwrap duration/bytes + post-unwrap filter
+        for q in [
+            r#"sum(rate({service_name="api"} |= "error" [5m])) / sum(rate({service_name="api"}[5m]))"#,
+            r#"sum by (service_name) (avg by (service_name, detected_level) (rate({service_name="api"}[5m] offset 5m)))"#,
+            r#"absent_over_time({service_name="api"}[5m])"#,
+            r#"first_over_time({service_name="api"} | json | unwrap duration(took) | __error__="" [5m])"#,
+            r#"last_over_time({service_name="api"} | logfmt | unwrap bytes(size) [5m])"#,
+            r#"stddev_over_time({service_name="api"} | json | unwrap latency [5m])"#,
+            r#"stdvar_over_time({service_name="api"} | json | unwrap latency [5m])"#,
+            r#"quantile_over_time(0.95, {service_name="api"} | json | unwrap duration_seconds(took) [5m])"#,
+            r#"{service_name="api"} |= "error" or "fatal" | decolorize | json | duration > 1s and size >= 1KiB and status >= 500 | drop debug_id | keep service_name, status"#,
+        ] {
+            let parsed = parse_logql_ast(q)?;
+            assert!(
+                matches!(parsed, LogQLAst::Logs(_) | LogQLAst::Metric(_)),
+                "{q}"
+            );
+        }
+
+        // Pipeline execution: or-line filter, decolorize, json, typed compare (duration/bytes/num), drop/keep
+        let LogQLAst::Logs(sel) = parse_logql_ast(
+            r#"{service_name="api"} |= "error" or "fatal" | decolorize | json | duration > 500ms and size >= 1KiB and status >= 500 | drop extra"#,
+        )?
+        else {
+            return Err("expected Logs".into());
+        };
+        let line = "\x1b[31m{\"msg\":\"fatal crash\",\"duration\":\"1.2s\",\"size\":\"2KiB\",\"status\":503,\"extra\":\"x\"}\x1b[0m".to_string();
+        let base = BTreeMap::from([("service_name".to_string(), "api".to_string())]);
+        let (out_line, out_labels) =
+            run_rich_pipeline(&sel.stages, line, base).ok_or("expected line to match pipeline")?;
+        assert!(!out_line.contains('\x1b'));
+        assert!(!out_labels.contains_key("extra"));
+        assert_eq!(out_labels.get("status").map(String::as_str), Some("503"));
+
+        // Unwrap duration + post-unwrap `__error__=""` drops invalid duration lines cleanly!
+        let LogQLAst::Metric(m) = parse_logql_ast(
+            r#"avg_over_time({service_name="api"} | json | unwrap duration(took) | __error__="" [5m])"#,
+        )?
+        else {
+            return Err("expected Metric".into());
+        };
+        let unwrap = m.ranges[0].unwrap.as_ref().ok_or("expected unwrap")?;
+        let ok_lbls = BTreeMap::from([
+            ("service_name".to_string(), "api".to_string()),
+            ("took".to_string(), "250ms".to_string()),
+        ]);
+        let (val, rem) = run_log_unwrap(unwrap, ok_lbls).ok_or("expected ok unwrap")?;
+        assert!((val - 0.25).abs() < 1e-9);
+        assert!(!rem.contains_key("took"));
+
+        let bad_lbls = BTreeMap::from([
+            ("service_name".to_string(), "api".to_string()),
+            ("took".to_string(), "not-a-duration".to_string()),
+        ]);
+        assert!(
+            run_log_unwrap(unwrap, bad_lbls).is_none(),
+            "post-unwrap __error__=\"\" must drop SampleExtractionErr lines"
+        );
+        Ok(())
+    }
+}

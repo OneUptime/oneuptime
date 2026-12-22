@@ -1,0 +1,738 @@
+//! PromQL expression evaluator supporting ClickHouse and in-memory series sources,
+//! OTLP staleness markers (`#11647`), `@` modifiers, subqueries, negative offsets,
+//! typed `EvalValue::{Scalar, Vector, Matrix}`, and Prometheus 422 execution errors.
+
+mod functions;
+mod selector;
+
+pub use selector::{
+    anchor_promql_regex, attributes_to_promql_labels, build_promql_selector_sql,
+    to_promql_label_name, to_promql_metric_name, EvalSeries, LabelMap, SamplePoint,
+};
+pub(in crate::promql_loki) use selector::{
+    append_label_op_sql, append_promql_match_selectors_filter, append_promql_metric_name_filter,
+    compile_anchored_prom_regex, fetch_selector_series, fetch_selector_series_window,
+    labels_signature, simple_regex_full_match, AggGroupMap, HistogramGroupMap, LogStreamMap,
+    RawSeries,
+};
+
+use super::*;
+
+/// Default Prometheus staleness lookback delta (5 minutes).
+pub(in crate::promql_loki) const DEFAULT_PROMQL_LOOKBACK_MS: i64 = 5 * 60_000;
+/// Default subquery step resolution (1 minute) when `[range:]` omits the step.
+pub(in crate::promql_loki) const DEFAULT_SUBQUERY_STEP_MS: i64 = 60_000;
+
+/// Structured PromQL evaluation error mapping cleanly to Prometheus HTTP status codes:
+/// - `BadData` -> HTTP 400 (`errorType: "bad_data"`)
+/// - `Execution` -> HTTP 422 (`errorType: "execution"`)
+/// - `Timeout` -> HTTP 504 (`errorType: "timeout"`)
+/// - `Internal` -> HTTP 500 unexplained server failure
+#[derive(Debug, thiserror::Error)]
+pub(in crate::promql_loki) enum PromEvalError {
+    #[error("{0}")]
+    BadData(String),
+    #[error("{0}")]
+    Execution(String),
+    #[error("{0}")]
+    Timeout(String),
+    #[error("{0}")]
+    Internal(ClickHouseError),
+}
+
+/// Typed PromQL evaluation value preserving Prometheus `resultType` (`scalar` / `vector` / `matrix`).
+#[derive(Debug, Clone)]
+pub(in crate::promql_loki) enum EvalValue {
+    Scalar(Vec<SamplePoint>),
+    Vector(Vec<EvalSeries>),
+    Matrix(Vec<EvalSeries>),
+    String,
+}
+
+/// Backing series source for PromQL evaluation (ClickHouse for Prometheus API, in-memory map for LogQL).
+pub(in crate::promql_loki) enum PromDataSource<'a> {
+    ClickHouse {
+        state: &'a AnalyticsApiState,
+        project_id: &'a str,
+        service_filter: &'a TelemetryServiceFilter,
+    },
+    InMemory(&'a BTreeMap<String, Vec<RawSeries>>),
+}
+
+/// Shared evaluation parameters across a PromQL instant or range query.
+pub(in crate::promql_loki) struct EvalContext<'a> {
+    pub(in crate::promql_loki) source: PromDataSource<'a>,
+    pub(in crate::promql_loki) query_start_ms: i64,
+    pub(in crate::promql_loki) query_end_ms: i64,
+    pub(in crate::promql_loki) lookback_ms: i64,
+    pub(in crate::promql_loki) default_subquery_step_ms: i64,
+}
+
+impl<'a> EvalContext<'a> {
+    pub(in crate::promql_loki) fn clickhouse(
+        state: &'a AnalyticsApiState,
+        project_id: &'a str,
+        service_filter: &'a TelemetryServiceFilter,
+        query_start_ms: i64,
+        query_end_ms: i64,
+    ) -> Self {
+        Self {
+            source: PromDataSource::ClickHouse {
+                state,
+                project_id,
+                service_filter,
+            },
+            query_start_ms,
+            query_end_ms,
+            lookback_ms: DEFAULT_PROMQL_LOOKBACK_MS,
+            default_subquery_step_ms: DEFAULT_SUBQUERY_STEP_MS,
+        }
+    }
+
+    pub(in crate::promql_loki) fn in_memory(
+        series: &'a BTreeMap<String, Vec<RawSeries>>,
+        query_start_ms: i64,
+        query_end_ms: i64,
+        lookback_ms: i64,
+    ) -> Self {
+        Self {
+            source: PromDataSource::InMemory(series),
+            query_start_ms,
+            query_end_ms,
+            lookback_ms,
+            default_subquery_step_ms: DEFAULT_SUBQUERY_STEP_MS,
+        }
+    }
+
+    pub(in crate::promql_loki) fn resolve_at(&self, at: Option<AtModifier>, ts_ms: i64) -> i64 {
+        match at {
+            None => ts_ms,
+            Some(AtModifier::Start) => self.query_start_ms,
+            Some(AtModifier::End) => self.query_end_ms,
+            Some(AtModifier::TimestampMs(fixed_ms)) => fixed_ms,
+        }
+    }
+
+    async fn load_raw_series(
+        &self,
+        selector: &VectorSelector,
+        fetch_start_ms: i64,
+        fetch_end_ms: i64,
+    ) -> Result<Vec<RawSeries>, PromEvalError> {
+        match self.source {
+            PromDataSource::ClickHouse {
+                state,
+                project_id,
+                service_filter,
+            } => {
+                fetch_selector_series_window(
+                    state,
+                    project_id,
+                    service_filter,
+                    selector,
+                    fetch_start_ms,
+                    fetch_end_ms,
+                )
+                .await
+            }
+            PromDataSource::InMemory(map) => {
+                let key = selector.metric_name.as_deref().unwrap_or("");
+                Ok(map.get(key).cloned().unwrap_or_default())
+            }
+        }
+    }
+}
+
+pub(super) struct RangeWindows {
+    pub(super) series: Vec<RawSeries>,
+    pub(super) range_ms: i64,
+    pub(super) absent_labels: LabelMap,
+    pub(super) step_windows: Vec<(i64, i64)>,
+}
+
+/// Evaluates either a `MatrixSelector` (`metric[5m]`) or a `Subquery` (`expr[30m:1m]`)
+/// into per-step `(win_start, win_end]` windows over `RawSeries` so every range function
+/// automatically supports both selectors and subqueries.
+pub(super) async fn eval_range_windows(
+    ctx: &EvalContext<'_>,
+    expr: &RichPromExpr,
+    eval_timestamps_ms: &[i64],
+    fn_name: &str,
+) -> Result<RangeWindows, PromEvalError> {
+    match expr {
+        RichPromExpr::MatrixSelector { selector, range_ms } => {
+            let step_windows: Vec<(i64, i64)> = eval_timestamps_ms
+                .iter()
+                .map(|&ts| {
+                    let ref_ms = ctx.resolve_at(selector.at, ts) - selector.selector.offset_ms;
+                    (ref_ms - *range_ms, ref_ms)
+                })
+                .collect();
+            let min_start = step_windows
+                .iter()
+                .map(|(s, _)| *s)
+                .min()
+                .unwrap_or(ctx.query_start_ms);
+            let max_end = step_windows
+                .iter()
+                .map(|(_, e)| *e)
+                .max()
+                .unwrap_or(ctx.query_end_ms);
+            let raw = ctx
+                .load_raw_series(&selector.selector, min_start, max_end)
+                .await?;
+            Ok(RangeWindows {
+                series: raw,
+                range_ms: *range_ms,
+                absent_labels: absent_labels_from_selector(&selector.selector),
+                step_windows,
+            })
+        }
+        RichPromExpr::Subquery {
+            expr: inner,
+            range_ms,
+            step_ms,
+            offset_ms,
+            at,
+        } => {
+            let eff_step = step_ms.unwrap_or(ctx.default_subquery_step_ms).max(1);
+            let step_windows: Vec<(i64, i64)> = eval_timestamps_ms
+                .iter()
+                .map(|&ts| {
+                    let ref_ms = ctx.resolve_at(*at, ts) - *offset_ms;
+                    (ref_ms - *range_ms, ref_ms)
+                })
+                .collect();
+            let mut grid: BTreeSet<i64> = BTreeSet::new();
+            for &(win_start, win_end) in &step_windows {
+                let mut cur = (win_start.div_euclid(eff_step)) * eff_step;
+                if cur <= win_start {
+                    cur = cur.saturating_add(eff_step);
+                }
+                while cur <= win_end {
+                    grid.insert(cur);
+                    if grid.len() > PROMQL_MAX_RANGE_STEPS {
+                        return Err(PromEvalError::Execution(
+                            "subquery exceeded maximum resolution of 11,000 evaluation steps"
+                                .to_string(),
+                        ));
+                    }
+                    let Some(next) = cur.checked_add(eff_step) else {
+                        break;
+                    };
+                    cur = next;
+                }
+            }
+            let grid_vec: Vec<i64> = grid.into_iter().collect();
+            if grid_vec.is_empty() {
+                return Ok(RangeWindows {
+                    series: Vec::new(),
+                    range_ms: *range_ms,
+                    absent_labels: BTreeMap::new(),
+                    step_windows,
+                });
+            }
+            let inner_val = eval_rich_prom_expr(ctx, inner, &grid_vec).await?;
+            let EvalValue::Vector(vec_series) = inner_val else {
+                return Err(PromEvalError::BadData(
+                    "a subquery needs an instant vector expression inside it".to_string(),
+                ));
+            };
+            let raw = vec_series
+                .into_iter()
+                .map(|s| RawSeries {
+                    labels: s.labels,
+                    samples: s.samples,
+                    stale_timestamps_ms: Vec::new(),
+                    is_delta: false,
+                })
+                .collect();
+            Ok(RangeWindows {
+                series: raw,
+                range_ms: *range_ms,
+                absent_labels: BTreeMap::new(),
+                step_windows,
+            })
+        }
+        _ => Err(PromEvalError::BadData(format!(
+            "{fn_name}() expects a range vector selector or subquery such as metric[5m]"
+        ))),
+    }
+}
+
+pub(super) async fn eval_scalar_arg(
+    ctx: &EvalContext<'_>,
+    expr: &RichPromExpr,
+    eval_timestamps_ms: &[i64],
+    fn_name: &str,
+    arg_pos: usize,
+) -> Result<Vec<SamplePoint>, PromEvalError> {
+    match eval_rich_prom_expr(ctx, expr, eval_timestamps_ms).await? {
+        EvalValue::Scalar(pts) => Ok(pts),
+        _ => Err(PromEvalError::BadData(format!(
+            "{fn_name}() argument {arg_pos} must be a scalar number"
+        ))),
+    }
+}
+
+pub(super) async fn eval_vector_arg(
+    ctx: &EvalContext<'_>,
+    expr: &RichPromExpr,
+    eval_timestamps_ms: &[i64],
+    fn_name: &str,
+    arg_pos: usize,
+) -> Result<Vec<EvalSeries>, PromEvalError> {
+    match eval_rich_prom_expr(ctx, expr, eval_timestamps_ms).await? {
+        EvalValue::Vector(v) => Ok(v),
+        _ => Err(PromEvalError::BadData(format!(
+            "{fn_name}() argument {arg_pos} must be an instant vector"
+        ))),
+    }
+}
+
+pub(super) fn eval_string_arg(
+    expr: &RichPromExpr,
+    fn_name: &str,
+    arg_pos: usize,
+) -> Result<String, PromEvalError> {
+    match expr {
+        RichPromExpr::String(s) => Ok(s.clone()),
+        _ => Err(PromEvalError::BadData(format!(
+            "{fn_name}() argument {arg_pos} must be a string"
+        ))),
+    }
+}
+
+/// Evaluates a `RichPromExpr` at `eval_timestamps_ms` returning its typed `EvalValue`
+/// (`Scalar`, `Vector`, `Matrix`, or `String`).
+pub(in crate::promql_loki) fn eval_rich_prom_expr<'a>(
+    ctx: &'a EvalContext<'a>,
+    expr: &'a RichPromExpr,
+    eval_timestamps_ms: &'a [i64],
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<EvalValue, PromEvalError>> + Send + 'a>,
+> {
+    Box::pin(async move {
+        match expr {
+            RichPromExpr::Number(n) => Ok(EvalValue::Scalar(
+                eval_timestamps_ms
+                    .iter()
+                    .map(|&ts| SamplePoint {
+                        ts_ms: ts,
+                        value: *n,
+                    })
+                    .collect(),
+            )),
+            RichPromExpr::String(_) => Ok(EvalValue::String),
+            RichPromExpr::VectorSelector(vs) => {
+                let ref_times: Vec<i64> = eval_timestamps_ms
+                    .iter()
+                    .map(|&ts| ctx.resolve_at(vs.at, ts) - vs.selector.offset_ms)
+                    .collect();
+                let min_ref = ref_times
+                    .iter()
+                    .copied()
+                    .min()
+                    .unwrap_or(ctx.query_start_ms);
+                let max_ref = ref_times.iter().copied().max().unwrap_or(ctx.query_end_ms);
+                let raw = ctx
+                    .load_raw_series(&vs.selector, min_ref - ctx.lookback_ms, max_ref)
+                    .await?;
+                let mut result = Vec::new();
+                for s in raw {
+                    let mut pts = Vec::new();
+                    for (&ts, &ref_ms) in eval_timestamps_ms.iter().zip(ref_times.iter()) {
+                        let Some(p) = s
+                            .samples
+                            .iter()
+                            .rev()
+                            .find(|p| p.ts_ms <= ref_ms && p.ts_ms > ref_ms - ctx.lookback_ms)
+                        else {
+                            continue;
+                        };
+                        // OTLP staleness marker (`#11647`): if a stale marker arrived at or
+                        // after the latest recorded sample and at or before `ref_ms`, the
+                        // series is stale and emits no sample.
+                        let is_stale = s
+                            .stale_timestamps_ms
+                            .iter()
+                            .rev()
+                            .find(|&&st| st <= ref_ms)
+                            .is_some_and(|&st| st >= p.ts_ms);
+                        if is_stale {
+                            continue;
+                        }
+                        pts.push(SamplePoint {
+                            ts_ms: ts,
+                            value: p.value,
+                        });
+                    }
+                    if !pts.is_empty() {
+                        result.push(EvalSeries {
+                            labels: s.labels,
+                            samples: pts,
+                        });
+                    }
+                }
+                Ok(EvalValue::Vector(result))
+            }
+            RichPromExpr::MatrixSelector { .. } | RichPromExpr::Subquery { .. } => {
+                let RangeWindows {
+                    series: raw,
+                    step_windows,
+                    ..
+                } = eval_range_windows(ctx, expr, eval_timestamps_ms, "matrix").await?;
+                // Return all samples inside the evaluated window(s) preserving each sample's
+                // own timestamp (for instant query `resultType: "matrix"`).
+                let (win_start, win_end) = step_windows
+                    .last()
+                    .copied()
+                    .unwrap_or((ctx.query_start_ms, ctx.query_end_ms));
+                let out: Vec<EvalSeries> = raw
+                    .into_iter()
+                    .filter_map(|s| {
+                        let pts: Vec<SamplePoint> = s
+                            .samples
+                            .into_iter()
+                            .filter(|p| p.ts_ms > win_start && p.ts_ms <= win_end)
+                            .collect();
+                        (!pts.is_empty()).then_some(EvalSeries {
+                            labels: s.labels,
+                            samples: pts,
+                        })
+                    })
+                    .collect();
+                Ok(EvalValue::Matrix(out))
+            }
+            RichPromExpr::UnaryNeg(inner) => {
+                match eval_rich_prom_expr(ctx, inner, eval_timestamps_ms).await? {
+                    EvalValue::Scalar(mut pts) => {
+                        for p in &mut pts {
+                            p.value = -p.value;
+                        }
+                        Ok(EvalValue::Scalar(pts))
+                    }
+                    EvalValue::Vector(mut series) => {
+                        for s in &mut series {
+                            s.labels.remove("__name__");
+                            for p in &mut s.samples {
+                                p.value = -p.value;
+                            }
+                        }
+                        Ok(EvalValue::Vector(series))
+                    }
+                    _ => Err(PromEvalError::BadData(
+                        "unary '-' works on a number or an instant vector".to_string(),
+                    )),
+                }
+            }
+            RichPromExpr::Binary {
+                op,
+                return_bool,
+                matching,
+                lhs,
+                rhs,
+            } => {
+                let lhs_val = eval_rich_prom_expr(ctx, lhs, eval_timestamps_ms).await?;
+                let rhs_val = eval_rich_prom_expr(ctx, rhs, eval_timestamps_ms).await?;
+                let (left_series, lhs_is_scalar) = match lhs_val {
+                    EvalValue::Scalar(pts) => (
+                        vec![EvalSeries {
+                            labels: BTreeMap::new(),
+                            samples: pts,
+                        }],
+                        true,
+                    ),
+                    EvalValue::Vector(v) => (v, false),
+                    _ => {
+                        return Err(PromEvalError::BadData(
+                            "binary operator operands must be numbers or instant vectors"
+                                .to_string(),
+                        ));
+                    }
+                };
+                let (right_series, rhs_is_scalar) = match rhs_val {
+                    EvalValue::Scalar(pts) => (
+                        vec![EvalSeries {
+                            labels: BTreeMap::new(),
+                            samples: pts,
+                        }],
+                        true,
+                    ),
+                    EvalValue::Vector(v) => (v, false),
+                    _ => {
+                        return Err(PromEvalError::BadData(
+                            "binary operator operands must be numbers or instant vectors"
+                                .to_string(),
+                        ));
+                    }
+                };
+                if matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::Unless)
+                    && (lhs_is_scalar || rhs_is_scalar)
+                {
+                    return Err(PromEvalError::BadData(
+                        "set operators (and, or, unless) require two instant vectors".to_string(),
+                    ));
+                }
+                let result = eval_binary_op_checked(
+                    *op,
+                    *return_bool,
+                    matching.as_deref(),
+                    left_series,
+                    lhs_is_scalar,
+                    right_series,
+                    rhs_is_scalar,
+                )?;
+                if lhs_is_scalar && rhs_is_scalar {
+                    let pts = result
+                        .into_iter()
+                        .next()
+                        .map(|s| s.samples)
+                        .unwrap_or_default();
+                    Ok(EvalValue::Scalar(pts))
+                } else {
+                    Ok(EvalValue::Vector(result))
+                }
+            }
+            RichPromExpr::Aggregation {
+                op,
+                grouping,
+                param,
+                expr,
+            } => {
+                let EvalValue::Vector(input) =
+                    eval_rich_prom_expr(ctx, expr, eval_timestamps_ms).await?
+                else {
+                    return Err(PromEvalError::BadData(format!(
+                        "{op:?}(...) requires an instant vector expression"
+                    )));
+                };
+                let eval_param = match param.as_deref() {
+                    None => None,
+                    Some(p_expr) if *op == PromAggOp::CountValues => {
+                        let s = eval_string_arg(p_expr, "count_values", 1)?;
+                        Some(PromExpr::String(s))
+                    }
+                    Some(p_expr) => {
+                        let pts =
+                            eval_scalar_arg(ctx, p_expr, eval_timestamps_ms, "aggregation", 1)
+                                .await?;
+                        Some(PromExpr::Number(
+                            pts.first().map(|p| p.value).unwrap_or(f64::NAN),
+                        ))
+                    }
+                };
+                Ok(EvalValue::Vector(eval_aggregation(
+                    *op,
+                    grouping.as_ref(),
+                    eval_param.as_ref(),
+                    input,
+                )))
+            }
+            RichPromExpr::Call { name, args } => {
+                functions::eval_rich_call(ctx, name, args, eval_timestamps_ms).await
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rich_eval_supports_stale_markers_subqueries_at_modifier_and_all_new_functions(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Minute-aligned base timestamp (`1_700_000_040 % 60 == 0`).
+        let base_ms: i64 = 1_700_000_040_000;
+        let mut map = BTreeMap::new();
+        map.insert(
+            "m".to_string(),
+            vec![
+                RawSeries {
+                    labels: BTreeMap::from([
+                        ("__name__".into(), "m".into()),
+                        ("instance".into(), "pod-10".into()),
+                    ]),
+                    samples: vec![
+                        SamplePoint {
+                            ts_ms: base_ms,
+                            value: 10.0,
+                        },
+                        SamplePoint {
+                            ts_ms: base_ms + 60_000,
+                            value: 20.0,
+                        },
+                        SamplePoint {
+                            ts_ms: base_ms + 120_000,
+                            value: 30.0,
+                        },
+                    ],
+                    stale_timestamps_ms: vec![base_ms + 150_000],
+                    is_delta: false,
+                },
+                RawSeries {
+                    labels: BTreeMap::from([
+                        ("__name__".into(), "m".into()),
+                        ("instance".into(), "pod-2".into()),
+                    ]),
+                    samples: vec![
+                        SamplePoint {
+                            ts_ms: base_ms,
+                            value: 1.0,
+                        },
+                        SamplePoint {
+                            ts_ms: base_ms + 60_000,
+                            value: 2.0,
+                        },
+                        SamplePoint {
+                            ts_ms: base_ms + 120_000,
+                            value: 3.0,
+                        },
+                    ],
+                    stale_timestamps_ms: vec![],
+                    is_delta: false,
+                },
+            ],
+        );
+
+        let ctx =
+            EvalContext::in_memory(&map, base_ms, base_ms + 180_000, DEFAULT_PROMQL_LOOKBACK_MS);
+
+        // 1. Stale marker at base+150s suppresses pod-10 at base+180s!
+        let expr_m = parse_promql_rich("m")?;
+        let EvalValue::Vector(at_180) =
+            eval_rich_prom_expr(&ctx, &expr_m, &[base_ms + 180_000]).await?
+        else {
+            return Err("expected vector".into());
+        };
+        assert_eq!(at_180.len(), 1);
+        assert_eq!(
+            at_180[0].labels.get("instance").map(String::as_str),
+            Some("pod-2")
+        );
+
+        // 2. `@ start()` pins evaluation to query_start_ms (base_ms) where pod-10 == 10!
+        let expr_at = parse_promql_rich("m @ start()")?;
+        let EvalValue::Vector(at_start) =
+            eval_rich_prom_expr(&ctx, &expr_at, &[base_ms + 180_000]).await?
+        else {
+            return Err("expected vector".into());
+        };
+        assert_eq!(at_start.len(), 2);
+
+        // 3. Negative offset looks forward (`m offset -1m` at t=0 reads t=+60s -> 20 and 2)
+        let expr_neg = parse_promql_rich("m offset -1m")?;
+        let EvalValue::Vector(neg_res) = eval_rich_prom_expr(&ctx, &expr_neg, &[base_ms]).await?
+        else {
+            return Err("expected vector".into());
+        };
+        assert_eq!(neg_res.len(), 2);
+        assert!(neg_res
+            .iter()
+            .any(|s| (s.samples[0].value - 20.0).abs() < 1e-6));
+
+        // 4. Subquery `max_over_time((m * 2)[2m:1m])` at t=120s -> pod-10 = 60, pod-2 = 6
+        let expr_sub = parse_promql_rich("max_over_time((m * 2)[2m:1m])")?;
+        let EvalValue::Vector(sub_res) =
+            eval_rich_prom_expr(&ctx, &expr_sub, &[base_ms + 120_000]).await?
+        else {
+            return Err("expected vector".into());
+        };
+        assert!(sub_res
+            .iter()
+            .any(|s| (s.samples[0].value - 60.0).abs() < 1e-6));
+
+        // 5. vector(time()), pi(), trig/deg/rad, day_of_year, days_in_month, mad_over_time, present_over_time, holt_winters, sort_by_label
+        let EvalValue::Scalar(pi_pts) =
+            eval_rich_prom_expr(&ctx, &parse_promql_rich("pi()")?, &[base_ms]).await?
+        else {
+            return Err("pi() must return scalar".into());
+        };
+        assert!((pi_pts[0].value - std::f64::consts::PI).abs() < 1e-12);
+
+        let EvalValue::Vector(vt) =
+            eval_rich_prom_expr(&ctx, &parse_promql_rich("vector(time())")?, &[base_ms]).await?
+        else {
+            return Err("vector(time()) must return vector".into());
+        };
+        assert!((vt[0].samples[0].value - (base_ms as f64 / 1000.0)).abs() < 1e-6);
+
+        let EvalValue::Vector(sorted) = eval_rich_prom_expr(
+            &ctx,
+            &parse_promql_rich(r#"sort_by_label(m, "instance")"#)?,
+            &[base_ms + 120_000],
+        )
+        .await?
+        else {
+            return Err("expected vector".into());
+        };
+        assert_eq!(
+            sorted[0].labels.get("instance").map(String::as_str),
+            Some("pod-2")
+        );
+        assert_eq!(
+            sorted[1].labels.get("instance").map(String::as_str),
+            Some("pod-10")
+        );
+
+        // 6. holt_winters with invalid smoothing factor returns Execution (422)!
+        let hw_err = eval_rich_prom_expr(
+            &ctx,
+            &parse_promql_rich("holt_winters(m[3m], 1.5, 0.5)")?,
+            &[base_ms + 120_000],
+        )
+        .await;
+        assert!(matches!(hw_err, Err(PromEvalError::Execution(_))));
+
+        // Valid holt_winters / double_exponential_smoothing / mad_over_time / present_over_time
+        for q in [
+            "holt_winters(m[3m], 0.5, 0.5)",
+            "double_exponential_smoothing(m[3m], 0.5, 0.5)",
+            "mad_over_time(m[3m])",
+            "present_over_time(m[3m])",
+            "sin(vector(pi() / 2))",
+            "cos(vector(0))",
+            "tan(vector(0))",
+            "asin(vector(0))",
+            "acos(vector(1))",
+            "atan(vector(0))",
+            "sinh(vector(0))",
+            "cosh(vector(0))",
+            "tanh(vector(0))",
+            "asinh(vector(0))",
+            "acosh(vector(1))",
+            "atanh(vector(0))",
+            "deg(vector(pi()))",
+            "rad(vector(180))",
+            "day_of_year()",
+            "days_in_month()",
+        ] {
+            let res =
+                eval_rich_prom_expr(&ctx, &parse_promql_rich(q)?, &[base_ms + 120_000]).await?;
+            assert!(matches!(res, EvalValue::Vector(_)), "{q}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn matches_le_filter_and_parser_vector_matching_cover_all_operators() {
+        for (op, val, expected) in [
+            (MatchOp::Eq, "0.5", true),
+            (MatchOp::Eq, "1.0", false),
+            (MatchOp::Neq, "1.0", true),
+            (MatchOp::RegexEq, "0\\.[0-9]+", true),
+            (MatchOp::RegexNeq, "1\\..*", true),
+        ] {
+            let m = LabelMatcher {
+                name: "le".into(),
+                op,
+                value: val.into(),
+            };
+            assert_eq!(selector::matches_le_filter("0.5", &m), expected);
+        }
+        assert!(parse_promql("a + on(job) group_left(env, region) b").is_ok());
+        assert!(parse_promql("a + ignoring(env) group_right() b").is_ok());
+        assert!(parse_promql("a + on() group_left b").is_ok());
+    }
+}

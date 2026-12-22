@@ -11,7 +11,7 @@ pub(super) async fn logs_histogram(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_LOG).await?;
+    let req = prepare_signal_request(&st, &h, b, SIG_LOG).await?;
     let bucket_mins = compute_bucket_minutes(
         req.start,
         req.end,
@@ -26,7 +26,7 @@ pub(super) async fn logs_histogram(
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".LogItemV3");
     append_common_where(&mut stmt, SIG_LOG, &req)?;
-    append_log_filters(&mut stmt, &req.body);
+    append_log_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
     stmt.push_sql(" GROUP BY time, severity ORDER BY time ASC LIMIT 10000");
 
     let rows = st
@@ -68,7 +68,8 @@ pub(super) async fn logs_facets(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    run_signal_facets(st, h, b, SIG_LOG, &["severityText", "primaryEntityId"], 1).await
+    let defaults = build_default_facet_keys(&["severityText", "primaryEntityId"], &[]);
+    run_signal_facets(st, h, b, SIG_LOG, &defaults, 1).await
 }
 
 pub(super) fn push_group_field_expr(
@@ -76,18 +77,37 @@ pub(super) fn push_group_field_expr(
     table_name: &str,
     field: &str,
 ) -> Result<(), AnalyticsApiError> {
+    let norm = normalize_facet_key(field);
+    if resource_facet_service_type(norm).is_some() || norm == "primaryEntityId" {
+        stmt.push_sql("toString(primaryEntityId)");
+        return Ok(());
+    }
     let table = find_ch_table(table_name);
     let is_col =
-        table.is_some_and(|t| t.find_column(field).is_some()) && bare_identifier(field).is_ok();
+        table.is_some_and(|t| t.find_column(norm).is_some()) && bare_identifier(norm).is_ok();
     if is_col {
-        stmt.push_sql(&format!("toString({field})"));
+        stmt.push_sql(&format!("toString({norm})"));
     } else {
-        validate_attribute_key(field)?;
+        validate_attribute_key(norm)?;
         stmt.push_sql("attributes[");
-        stmt.push_text_param(field, ParamOptions::plain());
+        stmt.push_text_param(norm, ParamOptions::plain());
         stmt.push_sql("]");
     }
     Ok(())
+}
+
+/// Appends dimension-implied `primaryEntityType` predicates for virtual resource
+/// dimensions (`hostId`, `kubernetesClusterId`, ...) and the canonical `primaryEntityId`
+/// Services dimension (`TraceAggregationService.ts:2760`, `LogAggregationService.ts`).
+pub(super) fn append_group_by_dimension_filters(stmt: &mut Statement, fields: &[String]) {
+    for field in fields {
+        let norm = normalize_facet_key(field);
+        if let Some(service_type) = resource_facet_service_type(norm) {
+            append_primary_entity_type_is(stmt, service_type, false);
+        } else if norm == "primaryEntityId" {
+            append_primary_entity_type_is_service(stmt, false);
+        }
+    }
 }
 
 pub(super) async fn logs_analytics(
@@ -95,7 +115,7 @@ pub(super) async fn logs_analytics(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_LOG).await?;
+    let req = prepare_signal_request(&st, &h, b, SIG_LOG).await?;
     let chart_type = req
         .body
         .get("chartType")
@@ -201,7 +221,8 @@ pub(super) async fn logs_analytics(
             stmt.push_identifier(st.client.database());
             stmt.push_sql(".LogItemV3");
             append_common_where(&mut stmt, SIG_LOG, &req)?;
-            append_log_filters(&mut stmt, &req.body);
+            append_group_by_dimension_filters(&mut stmt, &[field.to_string()]);
+            append_log_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
             stmt.push_sql(&format!(
                 " GROUP BY value ORDER BY count DESC LIMIT {limit}"
             ));
@@ -235,7 +256,8 @@ pub(super) async fn logs_analytics(
             stmt.push_identifier(st.client.database());
             stmt.push_sql(".LogItemV3");
             append_common_where(&mut stmt, SIG_LOG, &req)?;
-            append_log_filters(&mut stmt, &req.body);
+            append_group_by_dimension_filters(&mut stmt, &group_by);
+            append_log_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
             if !group_by.is_empty() {
                 stmt.push_sql(" GROUP BY ");
                 for idx in 0..group_by.len() {
@@ -287,7 +309,8 @@ pub(super) async fn logs_analytics(
             stmt.push_identifier(st.client.database());
             stmt.push_sql(".LogItemV3");
             append_common_where(&mut stmt, SIG_LOG, &req)?;
-            append_log_filters(&mut stmt, &req.body);
+            append_group_by_dimension_filters(&mut stmt, &group_by);
+            append_log_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
             stmt.push_sql(" GROUP BY time");
             for idx in 0..group_by.len() {
                 stmt.push_sql(&format!(", g_{idx}"));
@@ -329,37 +352,144 @@ pub(super) async fn logs_analytics(
     }
 }
 
-/// ClickHouse SQL expression clustering a log body by message shape (UUIDs, hex IDs,
-/// IPv4, ISO timestamps, long numbers -> placeholders).
-pub(super) const LOG_PATTERN_SQL_EXPR: &str = "substring(\
-    replaceRegexpAll(\
-      replaceRegexpAll(\
-        replaceRegexpAll(\
-          replaceRegexpAll(coalesce(body, ''), \
-            '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}', '<UUID>'), \
-          '\\\\b\\\\d{1,3}\\\\.\\\\d{1,3}\\\\.\\\\d{1,3}\\\\.\\\\d{1,3}\\\\b', '<IP>'), \
-        '\\\\b0x[0-9a-fA-F]+\\\\b|\\\\b[0-9a-fA-F]{12,}\\\\b', '<HEX>'), \
-      '\\\\b\\\\d{3,}\\\\b', '<NUM>'), \
-    1, 240)";
+/// Ordered normalization rules for Logs Insights error pattern clustering
+/// (`Common/Utils/Telemetry/LogErrorPattern.ts:LOG_ERROR_PATTERN_RULES`).
+/// Order is load-bearing: timestamps before numbers, URLs before emails/IPs,
+/// 16+ char hex tokens before numbers, numbers before whitespace collapse.
+pub(super) const LOG_ERROR_PATTERN_RULES: &[(&str, &str)] = &[
+    (
+        r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?",
+        "<timestamp>",
+    ),
+    (
+        r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+        "<uuid>",
+    ),
+    (r#"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+"#, "<url>"),
+    (r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "<email>"),
+    (r"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}", "<ip>"),
+    (r"\b[0-9a-fA-F]{16,}\b", "<hex>"),
+    (r"\d+(\.\d+)?", "<num>"),
+    (r"\s+", " "),
+];
+
+/// Maximum Unicode code-point length of a normalized error pattern (`LogErrorPattern.ts`).
+pub(super) const LOG_ERROR_PATTERN_MAX_LENGTH: usize = 300;
+const LOG_ERROR_PATTERN_PREFILTER_RUN_LIMIT: usize = 8;
+const LOG_ERROR_PATTERN_PREFILTER_MIN_RUN_LENGTH: usize = 3;
+
+/// Appends the parameterized ClickHouse error-pattern clustering expression
+/// (`LogErrorPatternSql.ts:buildLogErrorPatternExpression`):
+/// `trimBoth(substringUTF8(trimBoth(replaceRegexpAll(...ifNull(body, '')...)), 1, 300))`.
+pub(super) fn append_log_error_pattern_expr(stmt: &mut Statement) {
+    stmt.push_sql("trimBoth(substringUTF8(trimBoth(");
+    for _ in LOG_ERROR_PATTERN_RULES {
+        stmt.push_sql("replaceRegexpAll(");
+    }
+    stmt.push_sql("ifNull(body, '')");
+    for &(pattern, replacement) in LOG_ERROR_PATTERN_RULES {
+        stmt.push_sql(", ");
+        stmt.push_text_param(pattern, ParamOptions::plain());
+        stmt.push_sql(", ");
+        stmt.push_text_param(replacement, ParamOptions::plain());
+        stmt.push_sql(")");
+    }
+    stmt.push_sql(&format!("), 1, {LOG_ERROR_PATTERN_MAX_LENGTH}))"));
+}
+
+/// Clamps a caller-supplied error pattern to `LOG_ERROR_PATTERN_MAX_LENGTH` Unicode code points.
+pub(super) fn clamp_log_error_pattern(pattern: &str) -> String {
+    pattern.chars().take(LOG_ERROR_PATTERN_MAX_LENGTH).collect()
+}
+
+/// Extracts literal runs between `<placeholder>` tokens and whitespace that every raw body
+/// matching `pattern` must contain verbatim (`LogErrorPattern.ts:getErrorPatternLiteralRuns`, #12267).
+pub(super) fn extract_error_pattern_literal_runs(pattern: &str) -> Vec<String> {
+    if pattern.is_empty() {
+        return Vec::new();
+    }
+    let bytes = pattern.as_bytes();
+    let mut segments: Vec<&str> = Vec::new();
+    let mut seg_start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_lowercase() {
+                j += 1;
+            }
+            if j > i + 1 && j < bytes.len() && bytes[j] == b'>' {
+                segments.push(&pattern[seg_start..i]);
+                i = j + 1;
+                seg_start = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    segments.push(&pattern[seg_start..]);
+
+    let mut runs: Vec<String> = Vec::new();
+    for segment in segments {
+        for token in segment.split_whitespace() {
+            if !token.is_empty() {
+                runs.push(token.to_string());
+            }
+        }
+    }
+    // A pattern at max length may have been truncated mid-placeholder (`... <timest`); drop tail run.
+    if pattern.encode_utf16().count() >= LOG_ERROR_PATTERN_MAX_LENGTH {
+        runs.pop();
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    runs.retain(|r| seen.insert(r.clone()));
+    runs.sort_by_key(|a| std::cmp::Reverse(a.chars().count()));
+    runs
+}
+
+/// Appends `AND position(assumeNotNull(body), {run}) > 0` prefilters before regex normalization
+/// so ClickHouse skips normalizing non-matching rows (`LogErrorPatternSql.ts`, #12267).
+pub(super) fn append_log_error_pattern_prefilter(stmt: &mut Statement, clamped_pattern: &str) {
+    let runs: Vec<String> = extract_error_pattern_literal_runs(clamped_pattern)
+        .into_iter()
+        .filter(|run| run.chars().count() >= LOG_ERROR_PATTERN_PREFILTER_MIN_RUN_LENGTH)
+        .take(LOG_ERROR_PATTERN_PREFILTER_RUN_LIMIT)
+        .collect();
+    for run in runs {
+        stmt.push_sql(" AND position(assumeNotNull(body), ");
+        stmt.push_text_param(&run, ParamOptions::plain());
+        stmt.push_sql(") > 0");
+    }
+}
+
+fn append_default_error_severity_filter(stmt: &mut Statement, body: &Map<String, Value>) {
+    let has_explicit_sev =
+        extract_opt_string_vec(body, "severityTexts").is_some_and(|v| !v.is_empty());
+    if !has_explicit_sev {
+        stmt.push_sql(
+            " AND (severityNumber >= 17 OR lower(severityText) IN ('error', 'fatal', 'err', 'crit', 'critical'))",
+        );
+    }
+}
 
 pub(super) async fn logs_error_patterns(
     State(st): State<Arc<AnalyticsApiState>>,
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request_with_default_hours(&h, b, SIG_LOG, 24).await?;
+    let req = prepare_signal_request_with_default_hours(&st, &h, b, SIG_LOG, 24).await?;
     let limit = req
         .body
         .get("limit")
         .and_then(Value::as_u64)
         .unwrap_or(50)
         .clamp(1, 200);
-    let has_explicit_sev =
-        extract_opt_string_vec(&req.body, "severityTexts").is_some_and(|v| !v.is_empty());
 
-    let mut stmt = Statement::from_sql(format!(
-        "SELECT {LOG_PATTERN_SQL_EXPR} AS pattern, \
-         any(coalesce(body, '')) AS sampleBody, \
+    let mut stmt = Statement::from_sql("SELECT ");
+    append_log_error_pattern_expr(&mut stmt);
+    stmt.push_sql(
+        " AS pattern, \
+         argMax(ifNull(body, ''), time) AS sampleBody, \
          count() AS count, \
          min(time) AS firstSeenAt, \
          max(time) AS lastSeenAt, \
@@ -368,15 +498,13 @@ pub(super) async fn logs_error_patterns(
          groupUniqArray(10)(severityText) AS severities, \
          uniqExactIf(traceId, isNotNull(traceId) AND traceId != '') AS traceCount, \
          groupUniqArrayIf(5)(traceId, isNotNull(traceId) AND traceId != '') AS sampleTraceIds \
-         FROM "
-    ));
+         FROM ",
+    );
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".LogItemV3");
     append_common_where(&mut stmt, SIG_LOG, &req)?;
-    append_log_filters(&mut stmt, &req.body);
-    if !has_explicit_sev {
-        stmt.push_sql(" AND (severityNumber >= 17 OR lower(severityText) IN ('error', 'fatal', 'err', 'crit', 'critical'))");
-    }
+    append_log_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
+    append_default_error_severity_filter(&mut stmt, &req.body);
     stmt.push_sql(&format!(
         " GROUP BY pattern HAVING pattern != '' ORDER BY count DESC LIMIT {limit}"
     ));
@@ -412,8 +540,8 @@ pub(super) async fn logs_error_pattern_correlation(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request_with_default_hours(&h, b, SIG_LOG, 24).await?;
-    let pattern = req
+    let req = prepare_signal_request_with_default_hours(&st, &h, b, SIG_LOG, 24).await?;
+    let raw_pattern = req
         .body
         .get("pattern")
         .and_then(Value::as_str)
@@ -421,24 +549,41 @@ pub(super) async fn logs_error_pattern_correlation(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AnalyticsApiError::BadData("pattern is required".into()))?
         .to_string();
+    let pattern = clamp_log_error_pattern(&raw_pattern);
     let bucket_mins = compute_bucket_minutes(
         req.start,
         req.end,
         req.body.get("bucketSizeInMinutes").and_then(Value::as_u64),
     );
+    let interval_secs = req
+        .body
+        .get("bucketSizeInSeconds")
+        .and_then(Value::as_u64)
+        .filter(|&s| s > 0)
+        .map(|s| s.clamp(1, 30 * 86_400))
+        .unwrap_or_else(|| bucket_mins.saturating_mul(60));
     let db = st.client.database();
 
-    let append_pattern_where = |stmt: &mut Statement| -> Result<(), AnalyticsApiError> {
+    let append_error_scope = |stmt: &mut Statement| -> Result<(), AnalyticsApiError> {
         append_common_where(stmt, SIG_LOG, &req)?;
-        append_log_filters(stmt, &req.body);
-        stmt.push_sql(&format!(" AND {LOG_PATTERN_SQL_EXPR} = "));
+        append_log_filters(stmt, &req.body, req.hashed_addresses.as_ref());
+        append_default_error_severity_filter(stmt, &req.body);
+        Ok(())
+    };
+
+    let append_pattern_where = |stmt: &mut Statement| -> Result<(), AnalyticsApiError> {
+        append_error_scope(stmt)?;
+        append_log_error_pattern_prefilter(stmt, &pattern);
+        stmt.push_sql(" AND ");
+        append_log_error_pattern_expr(stmt);
+        stmt.push_sql(" = ");
         stmt.push_text_param(&pattern, ParamOptions::plain());
         Ok(())
     };
 
     // 1. Timeline
     let mut tl_stmt = Statement::from_sql(format!(
-        "SELECT toStartOfInterval(time, INTERVAL {bucket_mins} MINUTE) AS time, count() AS count FROM "
+        "SELECT toStartOfInterval(time, INTERVAL {interval_secs} SECOND) AS time, count() AS count FROM "
     ));
     tl_stmt.push_identifier(db);
     tl_stmt.push_sql(".LogItemV3");
@@ -468,7 +613,7 @@ pub(super) async fn logs_error_pattern_correlation(
 
     // 4. Samples
     let mut samp_stmt = Statement::from_sql(
-        "SELECT _id AS logId, time, coalesce(body, '') AS body, severityText, \
+        "SELECT _id AS logId, time, ifNull(body, '') AS body, severityText, \
          primaryEntityId AS resourceId, coalesce(traceId, '') AS traceId, \
          coalesce(spanId, '') AS spanId FROM ",
     );
@@ -485,29 +630,62 @@ pub(super) async fn logs_error_pattern_correlation(
     append_pattern_where(&mut attr_stmt)?;
     attr_stmt.push_sql(" GROUP BY key, value HAVING value != '' ORDER BY count DESC LIMIT 30");
 
-    // 6. Co-occurring patterns in the same traces/window
-    let mut co_stmt = Statement::from_sql(format!(
-        "SELECT {LOG_PATTERN_SQL_EXPR} AS pattern, any(coalesce(body, '')) AS sampleBody, count() AS count FROM "
+    // 6. Co-occurring patterns restricted to the exact time buckets where the target pattern fired
+    // (`LogAggregationService.ts:buildErrorPatternCoOccurrenceStatement`, GLOBAL IN for distributed safety).
+    let mut co_stmt = Statement::from_sql("SELECT ");
+    append_log_error_pattern_expr(&mut co_stmt);
+    co_stmt.push_sql(
+        " AS pattern, argMax(ifNull(body, ''), time) AS sampleBody, count() AS count FROM ",
+    );
+    co_stmt.push_identifier(db);
+    co_stmt.push_sql(".LogItemV3");
+    append_error_scope(&mut co_stmt)?;
+    co_stmt.push_sql(" AND ");
+    append_log_error_pattern_expr(&mut co_stmt);
+    co_stmt.push_sql(" != ");
+    co_stmt.push_text_param(&pattern, ParamOptions::plain());
+    co_stmt.push_sql(&format!(
+        " AND toStartOfInterval(time, INTERVAL {interval_secs} SECOND) GLOBAL IN \
+         (SELECT DISTINCT toStartOfInterval(time, INTERVAL {interval_secs} SECOND) FROM "
     ));
     co_stmt.push_identifier(db);
     co_stmt.push_sql(".LogItemV3");
-    append_common_where(&mut co_stmt, SIG_LOG, &req)?;
-    append_log_filters(&mut co_stmt, &req.body);
-    co_stmt.push_sql(&format!(
-        " AND severityNumber >= 17 AND {LOG_PATTERN_SQL_EXPR} != "
-    ));
-    co_stmt.push_text_param(&pattern, ParamOptions::plain());
-    co_stmt.push_sql(" GROUP BY pattern HAVING pattern != '' ORDER BY count DESC LIMIT 10");
+    append_pattern_where(&mut co_stmt)?;
+    co_stmt.push_sql(") GROUP BY pattern HAVING pattern != '' ORDER BY count DESC LIMIT 10");
 
+    // Run each panel concurrently with graceful partial degradation (`getErrorPatternDetail`):
+    // a slow/failed panel degrades to empty and is named in `failedReads` instead of failing the page.
     let qs = QuerySettings::interactive().with_bound_scan_memory(true);
-    let (tl_r, res_r, tr_r, samp_r, attr_r, co_r) = tokio::try_join!(
+    let (tl_res, res_res, tr_res, samp_res, attr_res, co_res) = tokio::join!(
         st.client.query_statement_json_values(&tl_stmt, &qs),
         st.client.query_statement_json_values(&res_stmt, &qs),
         st.client.query_statement_json_values(&tr_stmt, &qs),
         st.client.query_statement_json_values(&samp_stmt, &qs),
         st.client.query_statement_json_values(&attr_stmt, &qs),
         st.client.query_statement_json_values(&co_stmt, &qs),
-    )?;
+    );
+    let mut failed_reads: Vec<&'static str> = Vec::new();
+    let mut unwrap_panel =
+        |name: &'static str, res: Result<Vec<Value>, ou_db_ch::ClickHouseError>| -> Vec<Value> {
+            match res {
+                Ok(rows) => rows,
+                Err(err) => {
+                    tracing::warn!(
+                        panel = name,
+                        error = %err,
+                        "logs_error_pattern_correlation panel read failed; degrading to empty"
+                    );
+                    failed_reads.push(name);
+                    Vec::new()
+                }
+            }
+        };
+    let tl_r = unwrap_panel("timeline", tl_res);
+    let res_r = unwrap_panel("resources", res_res);
+    let tr_r = unwrap_panel("traces", tr_res);
+    let samp_r = unwrap_panel("samples", samp_res);
+    let attr_r = unwrap_panel("attributes", attr_res);
+    let co_r = unwrap_panel("coOccurringPatterns", co_res);
 
     let timeline: Vec<Value> = tl_r
         .iter()
@@ -587,6 +765,7 @@ pub(super) async fn logs_error_pattern_correlation(
             "resources": resources,
             "traces": traces,
             "samples": samples,
+            "failedReads": failed_reads,
         })),
     )
         .into_response())
@@ -597,7 +776,7 @@ pub(super) async fn logs_export(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_LOG).await?;
+    let req = prepare_signal_request(&st, &h, b, SIG_LOG).await?;
     let limit = req
         .body
         .get("limit")
@@ -616,7 +795,7 @@ pub(super) async fn logs_export(
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".LogItemV3");
     append_common_where(&mut stmt, SIG_LOG, &req)?;
-    append_log_filters(&mut stmt, &req.body);
+    append_log_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
     stmt.push_sql(&format!(" ORDER BY time DESC LIMIT {limit}"));
 
     let rows = st
@@ -670,7 +849,7 @@ pub(super) async fn logs_context(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_LOG).await?;
+    let req = prepare_signal_request(&st, &h, b, SIG_LOG).await?;
     let log_id = req
         .body
         .get("logId")
@@ -1020,7 +1199,7 @@ pub(super) async fn logs_drop_filter_estimate(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request_with_default_hours(&h, b, SIG_LOG, 24).await?;
+    let req = prepare_signal_request_with_default_hours(&st, &h, b, SIG_LOG, 24).await?;
     let filter_query = req
         .body
         .get("filterQuery")
@@ -1033,13 +1212,13 @@ pub(super) async fn logs_drop_filter_estimate(
     total_stmt.push_identifier(st.client.database());
     total_stmt.push_sql(".LogItemV3");
     append_common_where(&mut total_stmt, SIG_LOG, &req)?;
-    append_log_filters(&mut total_stmt, &req.body);
+    append_log_filters(&mut total_stmt, &req.body, req.hashed_addresses.as_ref());
 
     let mut match_stmt = Statement::from_sql("SELECT count() AS matchingLogs FROM ");
     match_stmt.push_identifier(st.client.database());
     match_stmt.push_sql(".LogItemV3");
     append_common_where(&mut match_stmt, SIG_LOG, &req)?;
-    append_log_filters(&mut match_stmt, &req.body);
+    append_log_filters(&mut match_stmt, &req.body, req.hashed_addresses.as_ref());
     append_drop_filter_query(&mut match_stmt, &filter_query)?;
 
     let qs = QuerySettings::interactive().with_bound_scan_memory(true);
@@ -1072,21 +1251,63 @@ pub(super) async fn logs_drop_filter_estimate(
         .into_response())
 }
 
+/// Maximum consecutive historical windows evaluated in telemetry monitor rule previews
+/// (`TelemetryRulePreview.ts:PREVIEW_WINDOW_COUNT`, #7470).
+pub(super) const PREVIEW_WINDOW_COUNT: i64 = 144;
+/// Maximum preview lookback span in seconds (7 days, `MAX_PREVIEW_RANGE_IN_SECONDS`).
+pub(super) const MAX_PREVIEW_RANGE_SECS: i64 = 7 * 24 * 60 * 60;
+/// Minimum clamped monitor window in seconds (`MIN_PREVIEW_WINDOW_IN_SECONDS`).
+pub(super) const MIN_PREVIEW_WINDOW_SECS: i64 = 5;
+/// Maximum clamped monitor window in seconds (`MAX_PREVIEW_WINDOW_IN_SECONDS`).
+pub(super) const MAX_PREVIEW_WINDOW_SECS: i64 = 24 * 60 * 60;
+
+/// Computes the 144-window preview range aligned to whole seconds ending at `now`,
+/// matching `TelemetryRulePreviewUtil.getRange` (`#7470`).
+pub(super) fn compute_preview_range(
+    raw_window_secs: i64,
+    now: DateTime<Utc>,
+) -> (DateTime<Utc>, DateTime<Utc>, i64, i64) {
+    let window_secs = if raw_window_secs <= 0 {
+        60
+    } else {
+        raw_window_secs.clamp(MIN_PREVIEW_WINDOW_SECS, MAX_PREVIEW_WINDOW_SECS)
+    };
+    let window_count = (MAX_PREVIEW_RANGE_SECS / window_secs).clamp(1, PREVIEW_WINDOW_COUNT);
+    let end_ts = now.timestamp();
+    let start_ts = end_ts - window_count * window_secs;
+    let start = DateTime::<Utc>::from_timestamp(start_ts, 0).unwrap_or(now);
+    let end = DateTime::<Utc>::from_timestamp(end_ts, 0).unwrap_or(now);
+    (start, end, window_secs, window_count)
+}
+
 pub(super) async fn run_bucketed_monitor_preview(
     st: &AnalyticsApiState,
     sig: SignalSpec,
     req: &ScopedSignalRequest,
-    window_secs: i64,
-    extra_excluded_fps: &[String],
+    filter_body: &Map<String, Value>,
+    raw_window_secs: i64,
+    excluded_fps: &HashSet<String>,
 ) -> Result<Response, AnalyticsApiError> {
-    let end = Utc::now();
-    let start = end - ChronoDuration::seconds(window_secs);
-    let bucket_secs = ((window_secs as u64) / 24).clamp(60, 3600);
+    let (start, end, window_secs, window_count) =
+        compute_preview_range(raw_window_secs, Utc::now());
+    let start_ts = start.timestamp();
+    let max_bucket_idx = window_count.saturating_sub(1);
 
-    let mut stmt = Statement::from_sql(format!(
-        "SELECT toStartOfInterval({}, INTERVAL {bucket_secs} SECOND) AS time, count() AS value FROM ",
+    let bucket_expr = format!(
+        "least({max_bucket_idx}, greatest(0, intDiv(toInt64(toUnixTimestamp({})) - {start_ts}, {window_secs}))) * {window_secs} + {start_ts}",
         sig.ts_col
-    ));
+    );
+    let group_by_fp = sig.table == SIG_EXCEPTION.table && !excluded_fps.is_empty();
+
+    let mut stmt = if group_by_fp {
+        Statement::from_sql(format!(
+            "SELECT {bucket_expr} AS windowStart, fingerprint, count() AS value FROM "
+        ))
+    } else {
+        Statement::from_sql(format!(
+            "SELECT {bucket_expr} AS windowStart, count() AS value FROM "
+        ))
+    };
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".");
     stmt.push_identifier(sig.table);
@@ -1101,36 +1322,77 @@ pub(super) async fn run_bucketed_monitor_preview(
     }
     req.service_filter
         .append_to_statement(&mut stmt, sig.resource_col);
-    if let Some(ek) = extract_opt_string_vec(&req.body, "entityKeys").filter(|v| !v.is_empty()) {
+    if !req.resource_scopes.is_empty() {
+        append_resource_scopes_to_statement(&mut stmt, &req.resource_scopes);
+    }
+    if let Some(ek) = extract_opt_string_vec(filter_body, "entityKeys").filter(|v| !v.is_empty()) {
         stmt.push_sql(" AND hasAny(entityKeys, ");
         stmt.push_text_array_param(&ek, ParamOptions::plain());
         stmt.push_sql(")");
     }
-    if let Some(attrs) = req.body.get("attributes").and_then(Value::as_object) {
+    if let Some(attrs) = filter_body.get("attributes").and_then(Value::as_object) {
         append_attribute_filters(&mut stmt, attrs, validate_attribute_key)?;
     }
-    append_signal_filters(&mut stmt, sig, &req.body)?;
+    append_signal_filters(&mut stmt, sig, filter_body, req.hashed_addresses.as_ref())?;
     append_originals_only(&mut stmt, sig);
-    if !extra_excluded_fps.is_empty() {
-        stmt.push_sql(" AND fingerprint NOT IN ");
-        stmt.push_text_array_param(extra_excluded_fps, ParamOptions::plain());
+    if group_by_fp {
+        stmt.push_sql(" GROUP BY windowStart, fingerprint ORDER BY windowStart ASC");
+    } else {
+        stmt.push_sql(" GROUP BY windowStart ORDER BY windowStart ASC LIMIT 1000");
     }
-    stmt.push_sql(" GROUP BY time ORDER BY time ASC LIMIT 1000");
 
     let rows = st
         .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
+        .query_statement_json_values(
+            &stmt,
+            &QuerySettings::interactive().with_bound_scan_memory(true),
+        )
         .await?;
-    let buckets: Vec<Value> = rows
-        .iter()
-        .filter_map(Value::as_object)
-        .map(|o| {
-            json!({
-                "time": format_bucket_iso(o.get("time")),
-                "value": json_to_u64(o.get("value")),
+
+    let buckets: Vec<Value> = if group_by_fp {
+        let mut per_window: BTreeMap<i64, u64> = BTreeMap::new();
+        for row in &rows {
+            let Some(o) = row.as_object() else {
+                continue;
+            };
+            let fp = o.get("fingerprint").and_then(Value::as_str).unwrap_or("");
+            if excluded_fps.contains(fp) {
+                continue;
+            }
+            let Some(ws) = json_to_i64(o.get("windowStart")) else {
+                continue;
+            };
+            let cnt = json_to_u64(o.get("value"));
+            if cnt > 0 {
+                *per_window.entry(ws).or_insert(0) += cnt;
+            }
+        }
+        per_window
+            .into_iter()
+            .filter_map(|(ws, cnt)| {
+                let dt = DateTime::<Utc>::from_timestamp(ws, 0)?;
+                Some(json!({
+                    "time": dt.to_rfc3339_opts(SecondsFormat::Millis, true),
+                    "value": cnt,
+                }))
             })
-        })
-        .collect();
+            .collect()
+    } else {
+        rows.iter()
+            .filter_map(Value::as_object)
+            .map(|o| {
+                let ws = json_to_i64(o.get("windowStart"))
+                    .and_then(|s| DateTime::<Utc>::from_timestamp(s, 0))
+                    .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
+                    .unwrap_or_else(|| format_bucket_iso(o.get("time")));
+                let cnt = json_to_u64(o.get("value"));
+                json!({
+                    "time": ws,
+                    "value": cnt,
+                })
+            })
+            .collect()
+    };
 
     Ok((
         StatusCode::OK,
@@ -1149,12 +1411,16 @@ pub(super) async fn logs_monitor_preview(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_LOG).await?;
-    let window_secs = req
+    let req = prepare_signal_request(&st, &h, b, SIG_LOG).await?;
+    let monitor_obj = req
         .body
+        .get("logMonitor")
+        .and_then(Value::as_object)
+        .unwrap_or(&req.body);
+    let window_secs = monitor_obj
         .get("lastXSecondsOfLogs")
         .and_then(Value::as_i64)
-        .unwrap_or(300)
-        .clamp(5, 86_400);
-    run_bucketed_monitor_preview(&st, SIG_LOG, &req, window_secs, &[]).await
+        .unwrap_or(60);
+    let empty_fps = HashSet::new();
+    run_bucketed_monitor_preview(&st, SIG_LOG, &req, monitor_obj, window_secs, &empty_fps).await
 }

@@ -880,7 +880,7 @@ async fn live_telemetry_read_apis_mutable_metrics_profiles_product_analytics_and
         Method::POST,
         "/telemetry/traces/health",
         &hdrs,
-        Some(json!({"startTime": start_iso, "endTime": end_iso})),
+        Some(json!({"serviceId": SVC_A, "startTime": start_iso, "endTime": end_iso})),
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "traces/health failed: {body}");
