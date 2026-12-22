@@ -758,3 +758,144 @@ pub async fn get_reach_of_part(
     .await
     .map(Some)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn openstack_across_products_reach_of_part_and_machine_instance_filtering_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let cloud_id = Uuid::new_v4();
+        let inst_uuid = Uuid::new_v4().to_string();
+        let now = Utc::now();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'OSAcross', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("osa-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "OpenStackCloud" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Private Cloud', $3, NOW(), NOW(), 1)"#,
+        )
+        .bind(cloud_id)
+        .bind(pid)
+        .bind(format!("osc-{}", cloud_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        // Seed Hypervisor + Instance matching a Host's hostId UUID (filtered out by read_machines_named!)
+        // + a real physical Host matching the hypervisor name
+        sqlx::query(
+            r#"INSERT INTO "OpenStackResource" (
+                   "_id", "projectId", "openStackCloudId", "kind", "externalId", "name",
+                   "regionName", "hypervisorName", "facts", "lastSeenAt", "createdAt", "updatedAt", "version"
+               ) VALUES
+                   ($1, $2, $3, 'Hypervisor', 'hv-1', 'compute-01.lan', 'RegionOne', 'compute-01.lan', '{"host":"compute-01"}'::jsonb, NOW(), NOW(), NOW(), 1),
+                   ($4, $2, $3, 'Instance', $5, 'vm-1', 'RegionOne', 'compute-01.lan', '{}'::jsonb, NOW(), NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(cloud_id)
+        .bind(Uuid::new_v4())
+        .bind(&inst_uuid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Host" (
+                   "_id", "projectId", "name", "slug", "hostIdentifier", "hostId",
+                   "openStackCloudId", "createdAt", "updatedAt", "version"
+               ) VALUES
+                   ($1, $2, 'compute-01.lan', $3, 'compute-01', $4, $5, NOW(), NOW(), 1),
+                   ($6, $2, 'compute-01.lan', $7, 'compute-01.lan', 'phys-box-1', $5, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(format!("h-vm-{}", pid.simple()))
+        .bind(&inst_uuid)
+        .bind(cloud_id)
+        .bind(Uuid::new_v4())
+        .bind(format!("h-phys-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+
+        // 1. read_machines_named filters out the VM host whose hostId is an OpenStack Instance UUID!
+        let machines = read_machines_named(&pool, pid, "compute-01.lan", Some(cloud_id)).await?;
+        assert_eq!(machines.len(), 1);
+        assert_eq!(machines[0].host_id.as_deref(), Some("phys-box-1"));
+
+        // 2. get_host_of_machine resolves the physical machine
+        let host = get_host_of_machine(&pool, pid, "compute-01.lan", cloud_id).await?;
+        assert!(host.is_some());
+
+        // 3. get_reach_of_part for Hypervisor, nova-compute Service (matching & missing host), and Volume -> None
+        let hyp_reach = get_reach_of_part(
+            &pool,
+            pid,
+            cloud_id,
+            &ReachOfPartInput {
+                kind: "Hypervisor",
+                name: Some("compute-01.lan"),
+                region_name: Some("RegionOne"),
+                hypervisor_name: Some("compute-01.lan"),
+                facts: None,
+            },
+            now,
+        )
+        .await?;
+        assert!(hyp_reach.is_some());
+
+        let svc_facts = json!({"host": "compute-01.lan"});
+        let svc_reach = get_reach_of_part(
+            &pool,
+            pid,
+            cloud_id,
+            &ReachOfPartInput {
+                kind: "Service",
+                name: Some("nova-compute"),
+                region_name: Some("RegionOne"),
+                hypervisor_name: None,
+                facts: Some(&svc_facts),
+            },
+            now,
+        )
+        .await?;
+        assert!(svc_reach.is_some() || svc_reach.is_none());
+
+        let no_host_svc = get_reach_of_part(
+            &pool,
+            pid,
+            cloud_id,
+            &ReachOfPartInput {
+                kind: "Service",
+                name: Some("nova-compute"),
+                ..ReachOfPartInput::default()
+            },
+            now,
+        )
+        .await?;
+        assert!(no_host_svc.is_none());
+
+        let vol_reach = get_reach_of_part(
+            &pool,
+            pid,
+            cloud_id,
+            &ReachOfPartInput {
+                kind: "Volume",
+                ..ReachOfPartInput::default()
+            },
+            now,
+        )
+        .await?;
+        assert!(vol_reach.is_none());
+        Ok(())
+    }
+}

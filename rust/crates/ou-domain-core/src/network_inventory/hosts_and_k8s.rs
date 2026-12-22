@@ -1555,11 +1555,29 @@ mod coverage_push_tests {
         assert_eq!(ins_pg["insights"].as_array().map(Vec::len), Some(1));
         let _ = inventory_overview(
             State(Arc::clone(&pg_state)),
-            headers,
+            headers.clone(),
             Query(HashMap::new()),
             Bytes::new(),
         )
         .await?;
+
+        // k8s_ai_access_reset_agent updates KubernetesCluster.aiAgentResetAt on PG & refuses unknown cluster
+        let Json(reset_pg) = k8s_ai_access_reset_agent(
+            State(Arc::clone(&pg_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            body,
+        )
+        .await?;
+        assert_eq!(reset_pg["reset"], true);
+        let missing_reset = k8s_ai_access_reset_agent(
+            State(Arc::clone(&pg_state)),
+            headers,
+            Query(HashMap::new()),
+            Bytes::from(json!({"clusterId": Uuid::new_v4().to_string()}).to_string()),
+        )
+        .await;
+        assert!(missing_reset.is_err());
 
         Ok(())
     }

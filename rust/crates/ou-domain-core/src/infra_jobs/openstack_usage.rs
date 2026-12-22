@@ -1067,11 +1067,53 @@ mod coverage_push_tests {
         let stopped = run_openstack_refresh_usage(&deps, &expired, || now).await?;
         assert_eq!(stopped.refreshed, 0);
 
+        // Seed last-month & this-month through-day OpenStackProjectUsage so read_comparison compares both months!
+        let ComparisonStep::Read(cmp_days) = comparison_step(None, None, now) else {
+            return Err("expected comparison days".into());
+        };
+        for period in [&cmp_days.last_month_through_day, &cmp_days.through_day] {
+            sqlx::query(
+                r#"INSERT INTO "OpenStackProjectUsage" (
+                       "_id", "projectId", "openStackCloudId", "openStackProjectId", "period",
+                       "name", "quantities", "createdAt", "updatedAt", "version"
+                   ) VALUES (
+                       $1, $2, $3, 'os-proj-1', $4, 'Proj One',
+                       '{"vcpuHours": 12, "memoryGbHours": 24, "volumeGbHours": 100}'::jsonb,
+                       NOW(), NOW(), 1
+                   )"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(pid)
+            .bind(cloud_id)
+            .bind(period)
+            .execute(&pool)
+            .await?;
+        }
+
         // Live run refreshes cloud, writes OpenStackProjectUsage, evaluates waste + comparison + budgets
         let live_deadline = JobDeadline::with_timeout(StdDuration::from_secs(30));
         let res = run_openstack_refresh_usage(&deps, &live_deadline, || now).await?;
         assert_eq!(res.clouds, 1);
         assert_eq!(res.refreshed, 1);
+
+        // Closed pool exercises read_comparison failure fallback (comparison_on_failure)
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        let cmp_fallback = read_comparison(
+            &closed,
+            CloudReading {
+                project_id: pid,
+                cloud_id,
+                last_read_at: None,
+                previous: None,
+                price_list: None,
+                now,
+            },
+        )
+        .await;
+        assert!(cmp_fallback.is_null());
 
         // Second refresh with stale last_read_at hits was_saved = false (read_elsewhere path)
         let (_, saved_again) = refresh_cloud(

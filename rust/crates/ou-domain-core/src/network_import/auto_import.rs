@@ -1139,6 +1139,148 @@ mod coverage_push_tests {
             .await;
         assert!(halted.is_ok_and(|r| r.monitor_provisioning_halted && r.monitors_failed >= 1));
 
+        // Old scan (> MAX_RESULT_AGE_IN_HOURS) warns and stamps processed without importing
+        assert!(importer
+            .process_scan(old_scan, &mut tried, now)
+            .await?
+            .is_none());
+
+        // Monitor-backed device skipped by NetworkDevice template in give_monitor
+        let mon_dev_id = Uuid::new_v4();
+        let backing_mon_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "version")
+               VALUES ($1, $2, 'BackingPing', $3, 'Ping', $4, 1)"#,
+        )
+        .bind(backing_mon_id)
+        .bind(pid)
+        .bind(format!("bm-{sfx}"))
+        .bind(status_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkDevice"
+               ("_id", "projectId", "probeId", "name", "slug", "hostname", "monitorId", "monitoringMethod", "version")
+               VALUES ($1, $2, $3, 'mon-backed', $4, '10.60.0.4', $5, 'monitor', 1)"#,
+        )
+        .bind(mon_dev_id)
+        .bind(pid)
+        .bind(probe_id)
+        .bind(format!("mb-{sfx}"))
+        .bind(backing_mon_id)
+        .execute(&pool)
+        .await?;
+        let mb_scan = Uuid::new_v4();
+        let mb_hosts = json!([
+            {"ipAddress": "10.60.0.4", "hostname": "mon-backed", "isReachable": true},
+            {"ipAddress": "10.60.0.5", "hostname": "unpriv-host", "isReachable": true}
+        ]);
+        sqlx::query(
+            r#"INSERT INTO "NetworkDeviceDiscoveryScan"
+               ("_id", "projectId", "probeId", "cidr", "status", "completedAt", "discoveredDevices", "version")
+               VALUES ($1, $2, $3, '10.60.0.0/24', 'Completed', $4, $5, 1)"#,
+        )
+        .bind(mb_scan)
+        .bind(pid)
+        .bind(probe_id)
+        .bind(now - Duration::minutes(1))
+        .bind(&mb_hosts)
+        .execute(&pool)
+        .await?;
+        let mb_res = importer
+            .run_rule(pid, import_rule_id, Some(tpl_id), false, &root_props)
+            .await;
+        assert!(mb_res.is_ok_and(|r| r.monitors_skipped_unsupported_host >= 1));
+
+        // Unprivileged person actor fails make_device (covers retry & devices_failed)
+        // and repeated monitor failures hit MAX_ALIKE_MONITOR_FAILURES -> monitor_provisioning_halted
+        let mut unpriv_props = InteractionProps::default();
+        unpriv_props.user_id = Some(Uuid::new_v4().to_string());
+        unpriv_props.tenant_id = Some(pid.to_string());
+        let fail_scan = Uuid::new_v4();
+        let fail_hosts = json!([
+            {"ipAddress": "10.60.0.10", "hostname": "fail-a", "isReachable": true},
+            {"ipAddress": "10.60.0.11", "hostname": "fail-b", "isReachable": true},
+            {"ipAddress": "10.60.0.12", "hostname": "fail-c", "isReachable": true},
+            {"ipAddress": "10.60.0.13", "hostname": "fail-d", "isReachable": true}
+        ]);
+        sqlx::query(
+            r#"INSERT INTO "NetworkDeviceDiscoveryScan"
+               ("_id", "projectId", "probeId", "cidr", "status", "completedAt", "discoveredDevices", "version")
+               VALUES ($1, $2, $3, '10.60.0.0/24', 'Completed', $4, $5, 1)"#,
+        )
+        .bind(fail_scan)
+        .bind(pid)
+        .bind(probe_id)
+        .bind(now)
+        .bind(&fail_hosts)
+        .execute(&pool)
+        .await?;
+        // Use a valid non-NetworkDevice template (Ping) on devices created with root, then fail monitor creation with unpriv!
+        let ping_tpl_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "MonitorTemplate"
+               ("_id", "projectId", "templateName", "slug", "monitorType", "monitorSteps", "version")
+               VALUES ($1, $2, 'PingTpl', $3, 'Ping', '{"_type":"MonitorSteps","value":{"monitorStepsInstanceArray":[]}}'::jsonb, 1)"#,
+        )
+        .bind(ping_tpl_id)
+        .bind(pid)
+        .bind(format!("ptpl-{sfx}"))
+        .execute(&pool)
+        .await?;
+        // Pre-seed 4 devices so give_monitor runs 4 times under unpriv_props -> hits MAX_ALIKE_MONITOR_FAILURES!
+        for i in 10..=13 {
+            let did = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "NetworkDevice"
+                   ("_id", "projectId", "probeId", "name", "slug", "hostname", "version")
+                   VALUES ($1, $2, $3, $4, $5, $6, 1)"#,
+            )
+            .bind(did)
+            .bind(pid)
+            .bind(probe_id)
+            .bind(format!("fail-{i}"))
+            .bind(format!("fail-{i}-{sfx}"))
+            .bind(format!("10.60.0.{i}"))
+            .execute(&pool)
+            .await?;
+        }
+        let fail_hosts_with_new = json!([
+            {"ipAddress": "10.60.0.10", "hostname": "fail-10", "isReachable": true},
+            {"ipAddress": "10.60.0.11", "hostname": "fail-11", "isReachable": true},
+            {"ipAddress": "10.60.0.12", "hostname": "fail-12", "isReachable": true},
+            {"ipAddress": "10.60.0.13", "hostname": "fail-13", "isReachable": true},
+            {"ipAddress": "10.60.0.14", "hostname": "new-unpriv", "isReachable": true}
+        ]);
+        sqlx::query(
+            r#"UPDATE "NetworkDeviceDiscoveryScan" SET "discoveredDevices" = $2 WHERE "_id" = $1"#,
+        )
+        .bind(fail_scan)
+        .bind(&fail_hosts_with_new)
+        .execute(&pool)
+        .await?;
+        let loaded_fail_scan = importer
+            .read_scan(fail_scan)
+            .await?
+            .ok_or("missing fail_scan")?;
+        let unpriv_rules = enabled_rules(&pool, pid).await?;
+        let unpriv_templates = importer.templates(pid, &unpriv_rules).await?;
+        let unpriv_pass = Pass {
+            scan: &loaded_fail_scan,
+            rules: &unpriv_rules,
+            templates: &unpriv_templates,
+            actor: &Actor::Person(unpriv_props),
+            is_dry_run: false,
+        };
+        let mut unpriv_state = RunState::default();
+        let mut unpriv_result = AutoImportResult::default();
+        importer
+            .import_scan(&unpriv_pass, &mut unpriv_state, &mut unpriv_result)
+            .await?;
+        assert!(unpriv_result.devices_failed >= 1);
+        assert!(unpriv_result.monitors_failed >= 1);
+        assert!(unpriv_result.monitor_provisioning_halted);
+
         Ok(())
     }
 }

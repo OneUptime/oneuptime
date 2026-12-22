@@ -1067,6 +1067,27 @@ mod tests {
             .await?;
         }
 
+        // Exercise customFields variants (Null, empty string, empty array, non-empty array/number) in read_item
+        let item_cf = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "InventoryItem" (
+                   "_id", "projectId", "entityType", "entityKey", "displayName", "source",
+                   "resourceType", "resourceId", "descriptiveAttributes", "customFields",
+                   "isArchived", "version", "createdAt", "updatedAt"
+               ) VALUES ($1, $2, 'host', $3, 'CF Host', 'inventory', $4, $5, '{}'::jsonb, $6, FALSE, 1, NOW(), NOW())"#,
+        )
+        .bind(item_cf)
+        .bind(pid)
+        .bind(format!("id-{item_cf}"))
+        .bind(RESOURCE_TYPE)
+        .bind(dev1.id)
+        .bind(json!({"a": null, "b": "", "c": [], "d": ["x"], "e": 42}))
+        .execute(&pool)
+        .await?;
+        let cf_items = items_by_id(&pool, &[item_cf]).await?;
+        assert!(cf_items[0].has_custom_fields);
+        assert!(items_by_id(&pool, &[]).await?.is_empty());
+
         let items = items_by_id(&pool, &[item_delete, item_keep]).await?;
         assert_eq!(items.len(), 2);
 

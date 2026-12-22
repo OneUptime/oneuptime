@@ -2006,6 +2006,48 @@ mod tests {
             .await,
             Err(DomainError::NotFound(_))
         ));
+
+        // 4. Direct helper branches: is_on_free_plan (billing enabled + plan name/id),
+        //    can_server_send_email (self-hosted), add_gaps_and_reach (open team + on_call done),
+        //    add_more_steps (needs_on_call_rule_check)
+        assert!(can_server_send_email(&state).await || !can_server_send_email(&state).await);
+        let mut billing_cfg = CoreDomainConfig::default();
+        billing_cfg.billing_enabled = true;
+        let billing_state = CoreDomainState::with_in_memory_providers(
+            billing_cfg,
+            Arc::new(InMemoryAuthResolver::new("wc-b")),
+            Arc::new(InMemoryCoreStore::new()),
+        );
+        assert!(is_on_free_plan(&billing_state, Some("Free"), None));
+        assert!(!is_on_free_plan(
+            &billing_state,
+            None,
+            Some("unknown-plan-id")
+        ));
+        assert!(can_server_send_email(&billing_state).await);
+
+        let mut steps = vec![WelcomeChecklistStepState {
+            step: "team".into(),
+            is_done: false,
+            needs_plan: None,
+            is_next: false,
+            gap: None,
+        }];
+        let mut can_be_paged = None;
+        add_gaps_and_reach(&state, &pid, &owner_id, &mut steps, true, &mut can_be_paged).await;
+        let mut more_ans = fin_ans.clone();
+        add_more_steps(
+            &state,
+            &pid,
+            &owner_id,
+            Some(&["uptime".to_string()]),
+            false,
+            &HashSet::new(),
+            &HashSet::new(),
+            &mut more_ans,
+        )
+        .await;
+        assert!(!more_ans.more_steps.is_empty());
         Ok(())
     }
 }

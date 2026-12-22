@@ -1209,4 +1209,67 @@ mod tests {
         assert!(!health_entry.attributes.contains_key(attribute::MADE_BY));
         Ok(())
     }
+
+    #[tokio::test]
+    async fn record_changes_unconfigured_and_unreachable_clickhouse_releases_and_returns_unwritten(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let now = Utc::now();
+        let change = CloudChange {
+            kind: ChangeKind::Change,
+            provider: "aws".into(),
+            account_id: "111111111111".into(),
+            region: "us-east-1".into(),
+            time: now,
+            event_id: "evt-fail-ch-1".into(),
+            operation: "ec2:AuthorizeSecurityGroupIngress".into(),
+            actor: "alice".into(),
+            actor_identity: None,
+            actor_session: None,
+            grants_access: None,
+            changes_posture: None,
+            resources: Vec::new(),
+            failed: false,
+            title: Some("Updated security group".into()),
+            description: None,
+        };
+        let cache = ou_cache::LocalCacheBackend::new(32);
+
+        // 1. Empty slice -> default outcome
+        let no_ch_sink = ChangeSink {
+            pool: &pool,
+            claims: Some(&cache),
+            cache: Some(&cache),
+            clickhouse: None,
+        };
+        assert_eq!(
+            record(&no_ch_sink, pid, "aws", &[], now)
+                .await
+                .unwritten
+                .len(),
+            0
+        );
+
+        // 2. ClickHouse None -> releases claim & returns unwritten
+        let none_out = record(&no_ch_sink, pid, "aws", std::slice::from_ref(&change), now).await;
+        assert_eq!(none_out.unwritten, vec!["evt-fail-ch-1".to_string()]);
+
+        // 3. Unreachable ClickHouse -> fails insert, releases claim, returns unwritten (lines 784-794)
+        let mut bad_cfg = ou_db_ch::ClickHouseConfig::new("http://127.0.0.1:1");
+        bad_cfg.request_timeout = std::time::Duration::from_millis(200);
+        let bad_ch = ou_db_ch::ClickHouseClient::new(bad_cfg)?;
+        let bad_sink = ChangeSink {
+            pool: &pool,
+            claims: Some(&cache),
+            cache: Some(&cache),
+            clickhouse: Some(&bad_ch),
+        };
+        let bad_out = record(&bad_sink, pid, "aws", &[change], now).await;
+        assert_eq!(bad_out.recorded, 0);
+        assert_eq!(bad_out.unwritten, vec!["evt-fail-ch-1".to_string()]);
+        Ok(())
+    }
 }

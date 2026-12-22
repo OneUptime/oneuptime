@@ -1226,6 +1226,13 @@ mod tests {
                 Some(json!({"resource.zone": "us-central1-a"})),
                 Some("zone"),
             ),
+            (
+                "gcp",
+                "gce_instance",
+                Some("projects/p/zones/z/instances/999"),
+                None,
+                None,
+            ),
         ] {
             let ctx = CloudResourceMetricsContext {
                 resource_id: "res-ctx-1".to_string(),

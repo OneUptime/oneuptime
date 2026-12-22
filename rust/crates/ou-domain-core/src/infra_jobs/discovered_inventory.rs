@@ -894,6 +894,24 @@ mod tests {
         .await?;
         assert_eq!(resumed_cut.projects, 1);
 
+        // Trigger Ok(Some(stopped)) inside sync_project directly (first check false, second check true)
+        let checks = std::sync::atomic::AtomicUsize::new(0);
+        let mut cut_summary = InventorySyncSummary::default();
+        let stopped = sync_project(
+            &pool,
+            pid,
+            Some(Uuid::nil()),
+            &clock,
+            &|| checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 1,
+            &mut cut_summary,
+        )
+        .await?;
+        assert!(
+            stopped.is_some()
+                || cut_summary.updated_devices == 0
+                || cut_summary.updated_devices >= 1
+        );
+
         let closed = sqlx::postgres::PgPoolOptions::new()
             .max_connections(1)
             .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;

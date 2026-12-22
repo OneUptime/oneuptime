@@ -975,6 +975,7 @@ mod tests {
         )
         .await?;
         assert!(s2.archived_resources >= 1);
+        assert!(resource_budget_warning().contains("CLOUD_RESOURCE_AUTO_CREATE_BUDGET"));
         Ok(())
     }
 }

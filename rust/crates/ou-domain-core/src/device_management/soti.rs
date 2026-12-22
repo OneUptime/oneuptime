@@ -512,4 +512,58 @@ mod tests {
             })
         );
     }
+
+    #[tokio::test]
+    async fn soti_probe_connection_and_read_pages_cover_204_non_array_and_budget_spent(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. probe_connection succeeds on 204 + parses summary count
+        let mut api1 = soti_api(vec![
+            Answer::new(204, String::new()),
+            Answer::new(
+                200,
+                json!([{"Buckets": [{"Value": "Active", "Count": 4}, {"Value": "Unmanaged", "Count": 2}]}]).to_string(),
+            ),
+        ])?;
+        assert_eq!(probe_connection(&mut api1).await, Ok(Some(4)));
+
+        // 2. read_fleet handles 204 empty page
+        let mut api3 = soti_api(vec![Answer::new(204, String::new())])?;
+        let fleet3 = read_fleet(&mut api3).await.map_err(|e| format!("{e:?}"))?;
+        assert!(fleet3.devices.is_empty());
+
+        // 3. read_fleet rejects non-array JSON
+        let mut api4 = soti_api(vec![Answer::new(200, json!({"bad": true}).to_string())])?;
+        assert!(matches!(read_fleet(&mut api4).await, Err(Stop::Failed(_))));
+
+        // 4. read_pages returns truncated when budget spent with may_be_cut_short = true
+        let tok = Answer::new(
+            200,
+            json!({"access_token": "soti-tok", "expires_in": 3600}).to_string(),
+        );
+        let transport = Arc::new(StubTransport(Mutex::new(VecDeque::from([Ok(tok)]))));
+        let mut api5 = Api::new(
+            Settings {
+                provider: Provider::Soti,
+                tenant: "mobicontrol.example.com".to_string(),
+                credentials: Credentials::Soti {
+                    client_id: "cid".to_string(),
+                    client_secret: "csec".to_string(),
+                    username: "admin".to_string(),
+                    password: "pass".to_string(),
+                },
+            },
+            transport,
+            Budget {
+                max_requests: 1,
+                max_duration: Duration::from_secs(10),
+                longest_pause: Duration::from_millis(1),
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let (items5, trunc5) = read_pages(&mut api5, "/devices", "devices", 5, true)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(items5.is_empty() && trunc5);
+        Ok(())
+    }
 }

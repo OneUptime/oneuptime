@@ -843,7 +843,7 @@ mod tests {
         let ch_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let ch_addr = ch_listener.local_addr()?;
         let ch_app = axum::Router::new().fallback(axum::routing::any(|| async {
-            (axum::http::StatusCode::OK, String::new())
+            (axum::http::StatusCode::OK, json!({"data": []}).to_string())
         }));
         let ch_srv = tokio::spawn(async move {
             let _ = axum::serve(ch_listener, ch_app).await;

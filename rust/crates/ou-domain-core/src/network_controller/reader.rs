@@ -1345,6 +1345,74 @@ mod coverage_push_tests {
             assert!(read4.is_ok_and(|r| !r.complete));
         }
 
+        // Server 5: truncated organization device list triggers dedicated appliance listing
+        let l5 = TcpListener::bind("127.0.0.1:0").await?;
+        let a5 = l5.local_addr()?;
+        let base5 = format!("http://{a5}");
+        let app5 = Router::new().route(
+            "/api/v1/{*rest}",
+            get(
+                move |Path(rest): Path<String>,
+                      axum::extract::RawQuery(raw_q): axum::extract::RawQuery| {
+                    let base = base5.clone();
+                    async move {
+                        let mut headers = HeaderMap::new();
+                        let q = raw_q.unwrap_or_default();
+                        if rest == "organizations/202" {
+                            return (
+                                StatusCode::OK,
+                                headers,
+                                json!({"id": "202", "name": "BigOrg"}).to_string(),
+                            );
+                        }
+                        if rest == "organizations/202/networks" {
+                            return (
+                                StatusCode::OK,
+                                headers,
+                                json!([{"id": "N_1", "name": "HQ", "productTypes": ["appliance"]}]).to_string(),
+                            );
+                        }
+                        if rest == "organizations/202/devices" {
+                            if q.contains("appliance") {
+                                return (
+                                    StatusCode::OK,
+                                    headers,
+                                    json!([{"serial": "MX-99", "name": "MX99", "productType": "appliance", "networkId": "N_1"}]).to_string(),
+                                );
+                            }
+                            let next_link =
+                                format!("<{base}/api/v1/organizations/202/devices?startingAfter=next>; rel=\"next\"");
+                            if let Ok(val) = axum::http::HeaderValue::from_str(&next_link) {
+                                headers.insert(axum::http::header::LINK, val);
+                            }
+                            return (
+                                StatusCode::OK,
+                                headers,
+                                json!([{"serial": "SW-1", "name": "SW1", "productType": "switch", "networkId": "N_1"}]).to_string(),
+                            );
+                        }
+                        (StatusCode::OK, headers, "[]".to_string())
+                    }
+                },
+            ),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(l5, app5).await;
+        });
+        if let Ok(c5) = MerakiClient::new(
+            MerakiEndpoint::fixed(&format!("http://{a5}")),
+            key,
+            MerakiBudget {
+                max_requests: 80,
+                max_duration: StdDuration::from_secs(15),
+            },
+        ) {
+            let read5 = read_meraki(c5, &settings, PullState::default(), &move || now).await;
+            assert!(read5
+                .is_ok_and(|r| !r.is_device_list_complete
+                    && r.appliances.iter().any(|a| a.serial == "MX-99")));
+        }
+
         Ok(())
     }
 }

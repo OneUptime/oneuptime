@@ -923,8 +923,9 @@ mod tests {
             },
             &budget,
         );
-        assert!(reader.deadline_ms() >= reader.now_ms());
-        assert!(reader.when_fits(1.0, "/subscriptions/s1").await >= reader.now_ms());
+        let now_before = reader.now_ms();
+        assert!(reader.deadline_ms() >= now_before);
+        assert!(reader.when_fits(1.0, "/subscriptions/s1").await >= now_before);
 
         // 1. Multi-page query follows nextLink on same host
         let mut pages = 0usize;

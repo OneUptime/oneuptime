@@ -1246,6 +1246,12 @@ mod tests {
         let (throttle, parts) = decode_fetch(&fb.into_bytes())?;
         assert_eq!(throttle, 5);
         assert_eq!(parts[0].records.len(), 0);
+
+        // Runtime verification of crc32c_table() matches const CRC32C_TABLE
+        let table = crc32c_table();
+        assert_eq!(table[0], 0);
+        assert_eq!(table[255], CRC32C_TABLE[255]);
+        assert_eq!(crc32c(b"123456789"), 0xe306_9283);
         Ok(())
     }
 }

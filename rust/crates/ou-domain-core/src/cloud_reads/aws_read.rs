@@ -1889,6 +1889,12 @@ mod tests {
                             );
                         }
                         if target.contains("ListMetrics") {
+                            if body_s.contains("SplitErrMetric") {
+                                return (
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    json!({"__type": "InternalServiceFault", "message": "split list error"}).to_string(),
+                                );
+                            }
                             if body_s.contains("\"AWS/EC2\"")
                                 && (body_s.contains("CPUUtilization")
                                     || body_s.contains("CustomOwn")
@@ -1920,6 +1926,12 @@ mod tests {
                             return (StatusCode::OK, json!({"Metrics": []}).to_string());
                         }
                         if target.contains("GetMetricData") {
+                            if body_s.contains("FailDataMetric") {
+                                return (
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    json!({"__type": "InternalServiceFault", "message": "data read failed"}).to_string(),
+                                );
+                            }
                             let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
                             let queries = parsed
                                 .get("MetricDataQueries")
@@ -2030,6 +2042,30 @@ mod tests {
                 added_at: "2026-12-01T00:00:00Z".into(),
                 added_by_user_id: None,
             },
+            CloudAddedMetric {
+                key: "k-own-split-err".into(),
+                provider: "aws".into(),
+                scope: "resource".into(),
+                resource_type: "AWS::EC2::Instance".into(),
+                cloud_resource_id: Some("res-1".into()),
+                azure_resource_id: None,
+                account_id: Some("111111111111".into()),
+                region: Some("us-east-1".into()),
+                dimensions: Some(vec![crate::cloud_parity::CloudAddedMetricDimension {
+                    name: "InstanceId".into(),
+                    value: "i-0000000000000001".into(),
+                }]),
+                resource_labels: None,
+                namespace: Some("AWS/EC2".into()),
+                name: "SplitErrMetric".into(),
+                aggregation: "Average".into(),
+                grain: None,
+                unit: String::new(),
+                split_by: Some("StatusCode".into()),
+                resource_label_keys: None,
+                added_at: "2026-12-01T00:00:00Z".into(),
+                added_by_user_id: None,
+            },
         ];
 
         // 1. Single-account read_aws with unreachable eu-west-1 warning, unit probe learning, and name_tags 403 warning
@@ -2136,6 +2172,50 @@ mod tests {
         .await
         .map_err(|e| e.message)?;
         assert!(!tight_res.complete);
+
+        // 4. GetMetricData 500 error in a region drops that window with warning (lines 1123-1134)
+        let fail_added = vec![CloudAddedMetric {
+            key: "k-fail-data".into(),
+            provider: "aws".into(),
+            scope: "resource".into(),
+            resource_type: "AWS::EC2::Instance".into(),
+            cloud_resource_id: Some("res-1".into()),
+            azure_resource_id: None,
+            account_id: Some("111111111111".into()),
+            region: Some("us-east-1".into()),
+            dimensions: Some(vec![crate::cloud_parity::CloudAddedMetricDimension {
+                name: "InstanceId".into(),
+                value: "i-0000000000000001".into(),
+            }]),
+            resource_labels: None,
+            namespace: Some("AWS/EC2".into()),
+            name: "FailDataMetric".into(),
+            aggregation: "Average".into(),
+            grain: None,
+            unit: String::new(),
+            split_by: None,
+            resource_label_keys: None,
+            added_at: "2026-12-01T00:00:00Z".into(),
+            added_by_user_id: None,
+        }];
+        let fail_data_res = read_aws(AwsReadAsk {
+            clouds: &clouds,
+            settings: &auto_settings,
+            state: &pre_state,
+            service_name: "aws-fail-data",
+            connection_id: "conn-fail-data",
+            now,
+            budget: &ReadBudget::new(200, std::time::Duration::from_secs(10)),
+            added_metrics: &fail_added,
+            aws_stream_coverage: None,
+            aws_streamed_reading_sources: None,
+        })
+        .await
+        .map_err(|e| e.message)?;
+        assert!(fail_data_res
+            .warnings
+            .iter()
+            .any(|w| w.contains("Could not read metrics")));
 
         srv.abort();
         Ok(())

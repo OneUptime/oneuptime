@@ -2029,6 +2029,67 @@ mod coverage_push_tests {
             .await?;
         let _ = certs.service();
 
+        // check_cname: NotFound for missing domain, is_cname_valid, record_certificates_as_ordered,
+        // and closed-pool error path with record_result = true
+        let not_found_chk = sp_domains
+            .check_cname(
+                "missing.certco.test",
+                CnameCheckOptions {
+                    record_result: true,
+                    look_up_dns_even_when_reached: false,
+                    ..CnameCheckOptions::default()
+                },
+            )
+            .await;
+        assert_eq!(not_found_chk.outcome, DnsRecordCheckOutcome::NotFound);
+        assert!(
+            !sp_domains
+                .is_cname_valid("missing.certco.test", CnameCheckOptions::default())
+                .await
+        );
+        sp_domains
+            .record_certificates_as_ordered(&[d_expiring])
+            .await?;
+
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        let closed_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(closed.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let closed_orders = CertificateOrders::new(
+            closed,
+            Arc::clone(&cache) as Arc<dyn CacheBackend>,
+            Some(Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>),
+            Semaphore::in_process(),
+            Arc::clone(&ca) as Arc<dyn CertificateAuthority>,
+        );
+        let closed_certs = CustomDomainCertificates::new(
+            closed_orders,
+            closed_service,
+            Arc::clone(&reach) as Arc<dyn DomainReach>,
+            Arc::clone(&dns) as Arc<dyn DnsLookup>,
+            CnameTargets {
+                status_page: "cname.acme.test".to_string(),
+                dashboard: String::new(),
+                form: "cname.acme.test".to_string(),
+            },
+        );
+        let closed_domains = closed_certs.of(CustomDomainKind::StatusPage);
+        let err_chk = closed_domains
+            .check_cname(
+                "s4.certco.test",
+                CnameCheckOptions {
+                    record_result: true,
+                    look_up_dns_even_when_reached: false,
+                    ..CnameCheckOptions::default()
+                },
+            )
+            .await;
+        assert_eq!(err_chk.outcome, DnsRecordCheckOutcome::LookupFailed);
+
         Ok(())
     }
 }

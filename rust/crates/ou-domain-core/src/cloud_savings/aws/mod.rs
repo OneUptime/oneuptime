@@ -1433,3 +1433,151 @@ fn first_item(text: &str, set: &str) -> Option<String> {
 fn whole_number(text: &str) -> i64 {
     text.trim().parse::<i64>().unwrap_or(0)
 }
+
+#[cfg(test)]
+mod s3_and_rest_coverage_tests {
+    use super::*;
+    use axum::extract::Path;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::any;
+    use axum::Router;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn read_s3_rest_and_send_rest_cover_streaming_truncation_5xx_retry_and_errortype(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = Router::new().route(
+            "/{*rest}",
+            any(|method: axum::http::Method, Path(rest): Path<String>, body: String| async move {
+                let mut h = HeaderMap::new();
+                if method == axum::http::Method::POST {
+                    let expected_ext = external_id_for_project(&uuid::Uuid::nil().to_string());
+                    if !body.contains(&expected_ext) {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            h,
+                            "<ErrorResponse><Error><Code>AccessDenied</Code><Message>ExternalId required</Message></Error></ErrorResponse>".to_string(),
+                        );
+                    }
+                    return (
+                        StatusCode::OK,
+                        h,
+                        "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIAOK</AccessKeyId><SecretAccessKey>SECRETOK</SecretAccessKey><SessionToken>TOKOK</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>".to_string(),
+                    );
+                }
+                if rest.contains("big-obj") {
+                    return (StatusCode::OK, h, "abcdefghij0123456789".to_string());
+                }
+                if rest.contains("throttle") {
+                    if let Ok(v) = "ThrottlingException: slow".parse() {
+                        h.insert("x-amzn-errortype", v);
+                    }
+                    return (StatusCode::TOO_MANY_REQUESTS, h, "slow down".to_string());
+                }
+                if rest.contains("s3-503") {
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        h,
+                        "<Error><Code>ServiceUnavailable</Code><Message>busy</Message></Error>"
+                            .to_string(),
+                    );
+                }
+                (StatusCode::OK, h, "ok".to_string())
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let keys = AwsKeys {
+            access_key_id: "AKIAEXAMPLE".into(),
+            secret_access_key: "SECRETEXAMPLE".into(),
+            session_token: None,
+        };
+        let mut clouds = Clouds::local(&base, keys.clone())?;
+        clouds.attempts = 2;
+        let settings = ConnectionSettings {
+            project_id: uuid::Uuid::nil(),
+            connection_id: uuid::Uuid::nil(),
+            provider: "aws".into(),
+            config: serde_json::Map::from_iter([(
+                "roleArn".into(),
+                json!("arn:aws:iam::111111111111:role/OneUptimeReadOnly"),
+            )]),
+            secrets: serde_json::Map::new(),
+        };
+
+        // 1. read_s3_rest truncates response cleanly at max_body_bytes + handles query params
+        let bytes = read_s3_rest(
+            &clouds,
+            &settings,
+            "",
+            "111111111111",
+            "/bucket/big-obj",
+            &[("list-type", "2")],
+            6,
+            "read s3 object",
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert_eq!(bytes, b"abcdef");
+
+        // 2. read_s3_rest retries on 503 and returns classified error
+        let s3_err = read_s3_rest(
+            &clouds,
+            &settings,
+            "us-west-2",
+            "111111111111",
+            "/bucket/s3-503",
+            &[],
+            1024,
+            "read s3 503",
+        )
+        .await;
+        assert!(s3_err.is_err());
+
+        // 3. send_aws_rest with x-amzn-errortype header + plain-text body on 429 retry
+        let rest_err = send_aws_rest(
+            &clouds,
+            &keys,
+            "s3",
+            "us-east-1",
+            None,
+            reqwest::Method::GET,
+            "/bucket/throttle",
+            &[],
+            &[],
+            b"",
+            "rest throttle",
+            Some(8),
+            true,
+        )
+        .await;
+        assert!(rest_err.is_err());
+
+        // 4. send_aws_rest with max_body_bytes truncation
+        let rest_ok = send_aws_rest(
+            &clouds,
+            &keys,
+            "s3",
+            "us-east-1",
+            None,
+            reqwest::Method::GET,
+            "/bucket/big-obj",
+            &[],
+            &[],
+            b"",
+            "rest big",
+            Some(5),
+            true,
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert_eq!(rest_ok.bytes, b"abcde");
+
+        srv.abort();
+        Ok(())
+    }
+}

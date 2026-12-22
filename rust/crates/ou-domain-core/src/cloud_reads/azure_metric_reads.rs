@@ -2241,8 +2241,8 @@ mod tests {
         struct FailureEdgeApi;
         #[async_trait::async_trait]
         impl MetricsApi for FailureEdgeApi {
-            fn can_batch_metrics(&self, _region: &str) -> bool {
-                false
+            fn can_batch_metrics(&self, region: &str) -> bool {
+                region != "global"
             }
             async fn sign_in_for_batches(&self) -> Result<(), CloudError> {
                 Ok(())
@@ -2316,6 +2316,28 @@ mod tests {
             ) -> Result<HashMap<String, MetricsAnswer>, CallFailure> {
                 let mut out = HashMap::new();
                 for id in resource_ids {
+                    let name = short_name(id);
+                    if name == "r-batch-omit" {
+                        continue;
+                    }
+                    if name == "r-batch-unres-named" {
+                        out.insert(
+                            id.to_lowercase(),
+                            MetricsAnswer {
+                                series: Vec::new(),
+                                failures: vec![MetricFailure {
+                                    metric_name: metrics[0].name.clone(),
+                                    code: "ResourceNotFound".into(),
+                                    message: format!(
+                                        "Resource {} could not be resolved.",
+                                        id.to_lowercase()
+                                    ),
+                                }],
+                                capped: Vec::new(),
+                            },
+                        );
+                        continue;
+                    }
                     out.insert(
                         id.to_lowercase(),
                         MetricsAnswer {
@@ -2334,6 +2356,24 @@ mod tests {
         }
         let fail_api = FailureEdgeApi;
         let never_batch = |_: &MetricPlace| false;
+        let always_batch = |_: &MetricPlace| true;
+        let budget_batch = budget();
+        let reader_batch = MetricReader::new(&fail_api, &budget_batch, &always_batch);
+        let res_batch = settled(
+            reader_batch
+                .read(
+                    &[
+                        request(place("r-batch-omit", "eastus"), vec![m_cpu.clone()]),
+                        request(place("r-batch-unres-named", "eastus"), vec![m_cpu.clone()]),
+                        request(place("r-batch-unres-other", "eastus"), vec![m_cpu.clone()]),
+                    ],
+                    true,
+                )
+                .await,
+        );
+        assert_eq!(res_batch.reads.len(), 3);
+        assert!(!res_batch.reads[1].not_read.is_empty());
+
         let budget6 = budget();
         let reader6 = MetricReader::new(&fail_api, &budget6, &never_batch);
         let m_total = metric("Network In Total", "Total", &[]);

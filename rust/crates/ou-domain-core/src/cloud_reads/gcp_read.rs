@@ -1682,10 +1682,14 @@ mod tests {
         }];
         let now = DateTime::parse_from_rfc3339("2026-12-18T10:05:00Z")?.with_timezone(&Utc);
         let budget = ReadBudget::new(400, std::time::Duration::from_secs(10));
+        let initial_state = Map::from_iter([(
+            "gcpResourceTypesSeen".to_string(),
+            json!({ "shop-prod": { "gce_instance": "2026-12-18T10:00:00Z" } }),
+        )]);
         let res = read_projects(GcpReadAsk {
             clouds: &clouds,
             settings: &settings,
-            state: &Map::new(),
+            state: &initial_state,
             service_name: "gcp-prod",
             connection_id: "conn-1",
             now,

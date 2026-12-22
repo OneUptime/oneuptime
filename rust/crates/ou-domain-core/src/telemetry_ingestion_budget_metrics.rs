@@ -1869,6 +1869,50 @@ mod tests {
             .execute(&pool)
             .await?;
 
+            let label_id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, 'ProdLabel', 'prod-label', '#ff0000', NOW(), NOW(), 1)"#,
+            )
+            .bind(label_id)
+            .bind(pid)
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "TelemetryIngestionTeamLabelBudget" ("_id", "projectId", "teamId", "logsDailyIngestionBudgetInGB", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, 2.0, NOW(), NOW(), 1)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(pid)
+            .bind(team_id)
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "TelemetryIngestionTeamLabelBudget" ("_id", "projectId", "labelId", "logsDailyIngestionBudgetInGB", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, 3.0, NOW(), NOW(), 1)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(pid)
+            .bind(label_id)
+            .execute(&pool)
+            .await?;
+            let tl_members = vec![
+                ActiveMember {
+                    project_id: pid.to_string(),
+                    signal_slug: "logs".to_string(),
+                    scope: BudgetScope::Team,
+                    scope_id: team_id.to_string(),
+                },
+                ActiveMember {
+                    project_id: pid.to_string(),
+                    signal_slug: "logs".to_string(),
+                    scope: BudgetScope::Label,
+                    scope_id: label_id.to_string(),
+                },
+            ];
+            let tl_owners = read_team_and_label_budgets(&pool, &tl_members).await?;
+            assert_eq!(tl_owners.len(), 2);
+
             // Write unique future budget day in Valkey so we never collide with parallel suites, then clean up!
             let test_now = Utc
                 .with_ymd_and_hms(2039, 11, 20, 12, 0, 0)
