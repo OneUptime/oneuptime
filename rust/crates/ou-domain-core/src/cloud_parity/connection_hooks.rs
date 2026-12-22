@@ -1,4 +1,5 @@
 use super::*;
+use ou_db_pg::{find_table, PgService};
 
 // ============================================================================
 // Connection & Credential Model Hooks (`#14467` Findings 3, 4, 6, 7)
@@ -190,6 +191,172 @@ pub(super) fn validate_config_urls(
             }
         }
     }
+    Ok(())
+}
+
+/// Loads the single connection row that the caller is permitted to update, holding the
+/// update to that verified `_id` so no cross-tenant or cross-label metadata oracle can
+/// fire before authorization, then loads the full row (including encrypted write-only
+/// `secrets`) with root props ONLY for that caller-verified `_id`.
+async fn find_caller_owned_connection_for_update(
+    ctx: HookContext<'_>,
+    update_by: &mut UpdateBy,
+    kind_label: &str,
+) -> Result<Option<(Uuid, PgRow)>, DbError> {
+    let _ = single_query_uuid(&update_by.query, kind_label)?;
+    let select: Map<String, Value> =
+        std::iter::once(("_id".to_string(), Value::Bool(true))).collect();
+    let rows = ctx
+        .service
+        .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+        .await?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    if rows.len() > 1 {
+        return Err(DbError::BadData(format!(
+            "Settings and credentials can only be updated one {kind_label} at a time."
+        )));
+    }
+    let Some(id) = extract_uuid_value(rows[0].get("_id")) else {
+        return Ok(None);
+    };
+    let Some(current) = ctx
+        .service
+        .find_one_by_id(ctx.table, id, None, &InteractionProps::root())
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some((id, current)))
+}
+
+async fn pick_cloud_telemetry_service_name(
+    pool: Option<&PgPool>,
+    project_id: Uuid,
+    base_name: &str,
+) -> String {
+    let trimmed: String = base_name.trim().chars().take(90).collect();
+    let base = if trimmed.is_empty() {
+        "Cloud".to_string()
+    } else {
+        trimmed
+    };
+    let Some(pool) = pool else {
+        return base;
+    };
+    for index in 1..=25u32 {
+        let candidate = if index == 1 {
+            base.clone()
+        } else {
+            format!("{base} {index}")
+        };
+        let taken: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM "Service"
+                   WHERE "projectId" = $1
+                     AND LOWER("name") = LOWER($2)
+                     AND "deletedAt" IS NULL
+               )"#,
+        )
+        .bind(project_id)
+        .bind(&candidate)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(false);
+        if !taken {
+            return candidate;
+        }
+    }
+    let suffix = &Uuid::new_v4().to_string()[..8];
+    format!("{base} {suffix}")
+}
+
+/// Creates a cloud connection's companion telemetry `Service` once the connection exists
+/// (`CloudConnectionService.ensureTelemetryService`), linking `CloudConnection.serviceId`
+/// without re-running hooks.
+async fn ensure_cloud_connection_telemetry_service(
+    service: &PgService,
+    created: &mut PgRow,
+) -> Result<(), DbError> {
+    let Some(conn_id) = extract_uuid_value(created.get("_id")) else {
+        return Ok(());
+    };
+    let Some(project_id) = extract_uuid_value(created.get("projectId")) else {
+        return Ok(());
+    };
+    let pool = service.primary_pool();
+    if let (Some(existing_service_id), Some(pool)) =
+        (extract_uuid_value(created.get("serviceId")), pool)
+    {
+        let exists: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM "Service"
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL
+               )"#,
+        )
+        .bind(existing_service_id)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(false);
+        if exists {
+            return Ok(());
+        }
+    }
+    let Some(service_table) = find_table("Service") else {
+        return Ok(());
+    };
+    let conn_name = row_str(created, "name").to_string();
+    let default_base = match normalize_cloud_provider(row_str(created, "provider")) {
+        Some("aws") => "AWS",
+        Some("azure") => "Azure",
+        Some("gcp") => "Google Cloud",
+        _ => "Cloud",
+    };
+    let base_name = if conn_name.is_empty() {
+        default_base
+    } else {
+        conn_name.as_str()
+    };
+    let service_name = pick_cloud_telemetry_service_name(pool, project_id, base_name).await;
+    let display_name = if conn_name.is_empty() {
+        service_name.as_str()
+    } else {
+        conn_name.as_str()
+    };
+    let mut service_data = Map::new();
+    service_data.insert("projectId".to_string(), json!(project_id.to_string()));
+    service_data.insert("name".to_string(), json!(service_name));
+    service_data.insert(
+        "description".to_string(),
+        json!(format!(
+            "The metrics the cloud connection \"{display_name}\" reads."
+        )),
+    );
+    let created_service = service
+        .create(
+            service_table,
+            service_data,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let Some(service_id) = extract_uuid_value(created_service.record.get("_id")) else {
+        return Ok(());
+    };
+    if let Some(pool) = pool {
+        sqlx::query(
+            r#"UPDATE "CloudConnection"
+               SET "serviceId" = $2
+               WHERE "_id" = $1"#,
+        )
+        .bind(conn_id)
+        .bind(service_id)
+        .execute(pool)
+        .await
+        .map_err(|err| DbError::Database(err.to_string()))?;
+    }
+    created.insert("serviceId".to_string(), json!(service_id.to_string()));
     Ok(())
 }
 
@@ -435,6 +602,22 @@ impl ModelHooks for CloudConnectionHooks {
         Ok(OnCreate::new(create_by))
     }
 
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        mut created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        if let Err(err) = ensure_cloud_connection_telemetry_service(ctx.service, &mut created).await
+        {
+            tracing::error!(
+                "Cloud connection {}: its telemetry service could not be created yet; the next read will try again. {err}",
+                row_str(&created, "_id")
+            );
+        }
+        Ok(created)
+    }
+
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
@@ -449,11 +632,9 @@ impl ModelHooks for CloudConnectionHooks {
             return Ok(OnUpdate::new(update_by));
         }
 
-        let id = single_query_uuid(&update_by.query, "cloud connection")?;
-        let Some(current) = ctx
-            .service
-            .find_one_by_id(ctx.table, id, None, &InteractionProps::root())
-            .await?
+        let Some((id, current)) =
+            find_caller_owned_connection_for_update(ctx, &mut update_by, "cloud connection")
+                .await?
         else {
             return Ok(OnUpdate::new(update_by));
         };
@@ -697,11 +878,12 @@ impl ModelHooks for NetworkControllerConnectionHooks {
             return Ok(OnUpdate::new(update_by));
         }
 
-        let id = single_query_uuid(&update_by.query, "network controller connection")?;
-        let Some(current) = ctx
-            .service
-            .find_one_by_id(ctx.table, id, None, &InteractionProps::root())
-            .await?
+        let Some((_, current)) = find_caller_owned_connection_for_update(
+            ctx,
+            &mut update_by,
+            "network controller connection",
+        )
+        .await?
         else {
             return Ok(OnUpdate::new(update_by));
         };
@@ -922,11 +1104,12 @@ impl ModelHooks for DeviceManagementConnectionHooks {
             return Ok(OnUpdate::new(update_by));
         }
 
-        let id = single_query_uuid(&update_by.query, "device management connection")?;
-        let Some(current) = ctx
-            .service
-            .find_one_by_id(ctx.table, id, None, &InteractionProps::root())
-            .await?
+        let Some((_, current)) = find_caller_owned_connection_for_update(
+            ctx,
+            &mut update_by,
+            "device management connection",
+        )
+        .await?
         else {
             return Ok(OnUpdate::new(update_by));
         };
@@ -1075,11 +1258,12 @@ impl ModelHooks for LlmObservabilityConnectionHooks {
         if !touches_cfg && !touches_sec && !touches_prov {
             return Ok(OnUpdate::new(update_by));
         }
-        let id = single_query_uuid(&update_by.query, "LLM observability connection")?;
-        let Some(current) = ctx
-            .service
-            .find_one_by_id(ctx.table, id, None, &InteractionProps::root())
-            .await?
+        let Some((_, current)) = find_caller_owned_connection_for_update(
+            ctx,
+            &mut update_by,
+            "LLM observability connection",
+        )
+        .await?
         else {
             return Ok(OnUpdate::new(update_by));
         };
@@ -1244,11 +1428,9 @@ impl ModelHooks for AuditLogExportHooks {
         if !touches_cfg && !touches_sec && !touches_dest {
             return Ok(OnUpdate::new(update_by));
         }
-        let id = single_query_uuid(&update_by.query, "audit log export")?;
-        let Some(current) = ctx
-            .service
-            .find_one_by_id(ctx.table, id, None, &InteractionProps::root())
-            .await?
+        let Some((_, current)) =
+            find_caller_owned_connection_for_update(ctx, &mut update_by, "audit log export")
+                .await?
         else {
             return Ok(OnUpdate::new(update_by));
         };
@@ -1361,11 +1543,9 @@ impl ModelHooks for VideoCallConnectionHooks {
         if !touches_cfg && !touches_sec && !touches_prov {
             return Ok(OnUpdate::new(update_by));
         }
-        let id = single_query_uuid(&update_by.query, "video call connection")?;
-        let Some(current) = ctx
-            .service
-            .find_one_by_id(ctx.table, id, None, &InteractionProps::root())
-            .await?
+        let Some((_, current)) =
+            find_caller_owned_connection_for_update(ctx, &mut update_by, "video call connection")
+                .await?
         else {
             return Ok(OnUpdate::new(update_by));
         };

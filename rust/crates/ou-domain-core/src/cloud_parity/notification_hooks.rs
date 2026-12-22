@@ -765,9 +765,11 @@ pub(super) fn validate_custom_channel_transport(
     data.insert("transport".to_string(), json!(transport));
 
     let effective_str = |key: &str| -> String {
-        data.get(key)
-            .and_then(Value::as_str)
-            .or_else(|| existing.and_then(|e| e.get(key).and_then(Value::as_str)))
+        if let Some(val) = data.get(key) {
+            return val.as_str().map(str::trim).unwrap_or("").to_string();
+        }
+        existing
+            .and_then(|e| e.get(key).and_then(Value::as_str))
             .map(str::trim)
             .unwrap_or("")
             .to_string()
@@ -929,8 +931,20 @@ impl ModelHooks for CustomNotificationChannelHooks {
             update_by.data.insert("name".to_string(), json!(trimmed));
         }
 
-        let select: Map<String, Value> =
-            std::iter::once(("_id".to_string(), Value::Bool(true))).collect();
+        let select: Map<String, Value> = [
+            "_id",
+            "transport",
+            "webhookUrl",
+            "mqttBrokerUrl",
+            "mqttTopicTemplate",
+            "mqttClientCertPem",
+            "mqttClientKeyPem",
+            "isEnabled",
+            "pageEveryoneByDefault",
+        ]
+        .into_iter()
+        .map(|col| (col.to_string(), Value::Bool(true)))
+        .collect();
         let rows = ctx
             .service
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
@@ -978,8 +992,13 @@ impl ModelHooks for CustomNotificationChannelHooks {
         .iter()
         .any(|c| update_by.data.contains_key(*c));
         if transport_touched {
-            if let Some(existing) = rows.first() {
-                validate_custom_channel_transport(&mut update_by.data, Some(existing))?;
+            if rows.len() == 1 {
+                validate_custom_channel_transport(&mut update_by.data, rows.first())?;
+            } else {
+                for existing in &rows {
+                    let mut candidate = update_by.data.clone();
+                    validate_custom_channel_transport(&mut candidate, Some(existing))?;
+                }
             }
         }
 

@@ -1941,7 +1941,7 @@ async fn trying_the_call_and_sms_gateway_takes_a_number() -> TestResult {
     reply.assert_ok();
     assert_eq!(reply.json["ok"], true);
     assert_eq!(reply.json["delivered"], true);
-    assert_eq!(reply.json["statusCode"], 200);
+    assert_eq!(reply.json["responseStatusCode"], 200);
     assert_eq!(reply.json["to"], "+15551230100");
     assert_eq!(received_event.lock().await.as_str(), "test");
     assert!(received_sig.lock().await.starts_with("sha256="));
@@ -2800,7 +2800,7 @@ async fn a_recharge_is_refused_to_anybody_else_and_for_any_other_amount() -> Tes
         (
             fx.post(RECHARGE).by_master().json(fifty.clone()),
             StatusCode::BAD_REQUEST,
-            "Permission for this user not found",
+            RECHARGE_CANNOT_BE_PAID_MESSAGE,
         ),
         (
             fx.post(RECHARGE)
@@ -2843,14 +2843,14 @@ async fn a_recharge_is_refused_to_anybody_else_and_for_any_other_amount() -> Tes
     ] {
         call.send().await?.assert_error(status, message);
     }
-    // A master admin is held to what the project gave them.
+    // A master admin may recharge even without a project billing role (#16560).
     grant(&fx.resolver, MASTER, PROJECT, &["ProjectMember"]);
     fx.post(RECHARGE)
         .by_master()
         .json(fifty.clone())
         .send()
         .await?
-        .assert_error(StatusCode::BAD_REQUEST, NO_RECHARGE_PERMISSION);
+        .assert_error(StatusCode::BAD_REQUEST, RECHARGE_CANNOT_BE_PAID_MESSAGE);
     for (amount, message) in [
         (json!(null), "Invalid amount"),
         (json!("fifty"), "Invalid amount"),

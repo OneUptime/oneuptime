@@ -99,10 +99,9 @@ const DAY_COUNTERS_PIPELINE_CHUNK: usize = 500;
 const DAY_COUNTERS_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Whether this server's ingest keeps the day counters of team and label
-/// budgets. It does not yet (#14525: ingest does not read those budgets),
-/// so their usage is told as unknown - never as the 0 an uncounted hash
-/// would read as - until it does.
-const TEAM_LABEL_COUNTERS_KEPT: bool = false;
+/// budgets (`ou-telemetry::ingest_attribution::counter::settle`). Enabled now
+/// that telemetry ingest settles team and label day counters into Valkey.
+const TEAM_LABEL_COUNTERS_KEPT: bool = true;
 
 /// The routes, merged under `/api`.
 pub fn routes() -> Router<Arc<CoreDomainState>> {

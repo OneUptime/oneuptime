@@ -168,15 +168,17 @@ pub async fn recharge_sms_or_call_balance(
             ));
         }
 
-        let mut recipients: Vec<String> = Vec::new();
-        if let Some(email) = project
+        let recipients: Vec<String> = project
             .finance_accounting_email
             .as_deref()
-            .map(str::trim)
-            .filter(|e| !e.is_empty())
-        {
-            recipients.push(email.to_string());
-        }
+            .map(|raw| {
+                raw.split([',', ';'])
+                    .map(str::trim)
+                    .filter(|email| !email.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
         let recipient_refs: Vec<&str> = recipients.iter().map(String::as_str).collect();
         let email_opts = project
             .send_invoices_by_email

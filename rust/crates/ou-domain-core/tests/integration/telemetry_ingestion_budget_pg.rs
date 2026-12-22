@@ -369,8 +369,7 @@ async fn a_projects_budgets_today_are_read_with_their_sources_counters_and_queue
                 ("throttledRequests", "7".to_string()),
             ],
         ),
-        // This server's ingest does not count teams yet (#14525): a hash
-        // left from before is not read as the team's usage.
+        // Team and label day counters are kept by telemetry ingest (#16557).
         (
             budget_day_key(&day.id, "team", &team.to_string(), "logs"),
             vec![("used", GB.to_string())],
@@ -568,23 +567,26 @@ async fn check_status(
         }
         figures
     };
-    // A team's and a label's usage is not counted by this server's ingest
-    // yet (#14525): unknown, never 0.
-    let owner_figures = |logs: Option<(i64, &'static str)>, traces: Option<(i64, &'static str)>| {
-        let budgeted = |signal: &'static str, budget: Option<(i64, &'static str)>| match budget {
-            Some((bytes, source)) => Figures {
-                signal,
-                daily: (Some(bytes), Some(source)),
-                state: "unknown",
-                ..Figures::default()
-            },
-            None => no_budget(signal, None),
-        };
+    // Team and label day counters are read from Valkey (#16557).
+    let owner_figures = |logs: Option<(i64, &'static str, i64, Value)>,
+                         traces: Option<(i64, &'static str, i64, Value)>| {
+        let budgeted =
+            |signal: &'static str, budget: Option<(i64, &'static str, i64, Value)>| match budget {
+                Some((bytes, source, used, percent)) => Figures {
+                    signal,
+                    daily: (Some(bytes), Some(source)),
+                    counted: Some(Counted { used, ..zero }),
+                    percent,
+                    state: "ok",
+                    ..Figures::default()
+                },
+                None => no_budget(signal, Some(zero)),
+            };
         vec![
             budgeted("Logs", logs),
             budgeted("Traces", traces),
-            no_budget("Metrics", None),
-            no_budget("Profiles", None),
+            no_budget("Metrics", Some(zero)),
+            no_budget("Profiles", Some(zero)),
         ]
     };
     let signals = |figures: Vec<Figures>| -> Value {
@@ -625,14 +627,14 @@ async fn check_status(
                 "scope": "team",
                 "teamId": team.to_string(),
                 "teamName": "Payments",
-                "signals": signals(owner_figures(Some((2 * GB, "team")), None)),
+                "signals": signals(owner_figures(Some((2 * GB, "team", GB, json!(50))), None)),
             },
             {
                 "scope": "label",
                 "labelId": label.to_string(),
                 "labelName": "prod",
                 "labelColor": "#ff0000",
-                "signals": signals(owner_figures(None, Some((3 * GB, "project-share")))),
+                "signals": signals(owner_figures(None, Some((3 * GB, "project-share", 0, json!(0))))),
             },
         ],
         "queueRefusals": [
