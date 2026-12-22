@@ -18,6 +18,12 @@ use fred::types::{ClusterHash, CustomCommand, Value as Reply};
 use futures::TryStreamExt;
 use ou_cache::ValkeyCacheBackend;
 use ou_db_ch::ClickHouseClient;
+pub use ou_db_pg::sql_guard::{
+    first_sql_keyword, strip_postgres_literals_and_comments as strip_literals_and_comments,
+};
+use ou_db_pg::sql_guard::{
+    strip_postgres_comments_and_string_literals, strip_postgres_comments_keeping_literals,
+};
 use regex_automata::meta::Regex;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
@@ -103,201 +109,6 @@ pub fn to_query_cell(value: Value) -> Value {
     }
 }
 
-fn strip_leading_sql_comments(sql: &str) -> &str {
-    let mut rest = sql.trim();
-    loop {
-        let before = rest.len();
-        if let Some(comment) = rest.strip_prefix("--") {
-            rest = comment
-                .find('\n')
-                .map_or("", |end| &comment[end + 1..])
-                .trim();
-        }
-        if let Some(comment) = rest.strip_prefix("/*") {
-            rest = comment
-                .find("*/")
-                .map_or(rest, |end| &comment[end + 2..])
-                .trim();
-        }
-        if rest.len() == before {
-            return rest;
-        }
-    }
-}
-
-/// Node's `firstSqlKeyword`: a statement's first word, upper-cased, past its
-/// leading comments and parentheses.
-pub fn first_sql_keyword(sql: &str) -> String {
-    strip_leading_sql_comments(sql)
-        .trim_start_matches('(')
-        .split(|c: char| c.is_whitespace() || c == '(' || c == ';')
-        .next()
-        .unwrap_or_default()
-        .to_uppercase()
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LiteralHandling {
-    Keep,
-    BlankStrings,
-    BlankAll,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum EscapeContinuation {
-    None,
-    AfterEscapeString,
-    ReadyAfterNewline,
-}
-
-fn emit_range(chars: &[char], out: &mut String, start: usize, end: usize, blank: bool) -> usize {
-    let clamped = end.min(chars.len());
-    for &ch in &chars[start..clamped] {
-        out.push(if blank { ' ' } else { ch });
-    }
-    clamped
-}
-
-fn is_pg_ident_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_' || ch == '$'
-}
-
-fn is_escape_string_prefix(chars: &[char], quote_index: usize) -> bool {
-    quote_index > 0
-        && matches!(chars[quote_index - 1], 'E' | 'e')
-        && quote_index
-            .checked_sub(2)
-            .is_none_or(|prev| !is_pg_ident_char(chars[prev]))
-}
-
-fn scan_quoted(
-    chars: &[char],
-    out: &mut String,
-    start: usize,
-    quote: char,
-    escape: bool,
-    blank: bool,
-) -> Result<usize, String> {
-    let mut index = emit_range(chars, out, start, start + 1, blank);
-    while index < chars.len() {
-        if escape && chars[index] == '\\' {
-            if index + 1 >= chars.len() {
-                return Err("Unterminated quoted string in SQL statement.".to_string());
-            }
-            index = emit_range(chars, out, index, index + 2, blank);
-        } else if chars[index] == quote && chars.get(index + 1) == Some(&quote) {
-            index = emit_range(chars, out, index, index + 2, blank);
-        } else if chars[index] == quote {
-            return Ok(emit_range(chars, out, index, index + 1, blank));
-        } else {
-            index = emit_range(chars, out, index, index + 1, blank);
-        }
-    }
-    Err("Unterminated quoted string in SQL statement.".to_string())
-}
-
-fn dollar_tag(chars: &[char], start: usize) -> Option<String> {
-    let mut end = start + 1;
-    while end < chars.len() && (chars[end].is_ascii_alphanumeric() || chars[end] == '_') {
-        end += 1;
-    }
-    let tag_is_word = end == start + 1 || !chars[start + 1].is_ascii_digit();
-    (chars.get(end) == Some(&'$') && tag_is_word).then(|| chars[start..=end].iter().collect())
-}
-
-fn scan_postgres_sql(sql: &str, handling: LiteralHandling) -> Result<String, String> {
-    let chars: Vec<char> = sql.chars().collect();
-    let mut out = String::with_capacity(sql.len());
-    let mut index = 0;
-    let mut escape_cont = EscapeContinuation::None;
-    while index < chars.len() {
-        let current = chars[index];
-        let next = chars.get(index + 1).copied();
-        if current == '-' && next == Some('-') {
-            let end = chars[index..]
-                .iter()
-                .position(|c| *c == '\n')
-                .map_or(chars.len(), |at| index + at);
-            index = emit_range(&chars, &mut out, index, end, true);
-        } else if current == '/' && next == Some('*') {
-            if chars.get(index + 2) == Some(&'!') {
-                return Err("MySQL conditional comments (/*! ... */) are not allowed in read-only data source queries.".to_string());
-            }
-            let mut depth = 0usize;
-            while index < chars.len() {
-                if chars[index] == '/' && chars.get(index + 1) == Some(&'*') {
-                    depth += 1;
-                    index = emit_range(&chars, &mut out, index, index + 2, true);
-                } else if chars[index] == '*' && chars.get(index + 1) == Some(&'/') {
-                    depth = depth.saturating_sub(1);
-                    index = emit_range(&chars, &mut out, index, index + 2, true);
-                    if depth == 0 {
-                        break;
-                    }
-                } else {
-                    if matches!(chars[index], '\n' | '\r')
-                        && escape_cont == EscapeContinuation::AfterEscapeString
-                    {
-                        escape_cont = EscapeContinuation::ReadyAfterNewline;
-                    }
-                    index = emit_range(&chars, &mut out, index, index + 1, true);
-                }
-            }
-            if depth > 0 {
-                return Err("Unterminated block comment in SQL statement.".to_string());
-            }
-        } else if matches!(current, '\'' | '"' | '`') {
-            let is_escape = current == '\''
-                && (escape_cont == EscapeContinuation::ReadyAfterNewline
-                    || is_escape_string_prefix(&chars, index));
-            let blank = match handling {
-                LiteralHandling::Keep => false,
-                LiteralHandling::BlankStrings => current == '\'',
-                LiteralHandling::BlankAll => true,
-            };
-            index = scan_quoted(&chars, &mut out, index, current, is_escape, blank)?;
-            escape_cont = if is_escape {
-                EscapeContinuation::AfterEscapeString
-            } else {
-                EscapeContinuation::None
-            };
-        } else if let Some(tag) = (current == '$')
-            .then(|| dollar_tag(&chars, index))
-            .flatten()
-        {
-            let tag_len = tag.chars().count();
-            let body: String = chars[index + tag_len..].iter().collect();
-            let Some(at) = body.find(&tag) else {
-                return Err("Unterminated dollar-quoted string in SQL statement.".to_string());
-            };
-            let end = index + tag_len + body[..at].chars().count() + tag_len;
-            let blank = !matches!(handling, LiteralHandling::Keep);
-            index = emit_range(&chars, &mut out, index, end, blank);
-            escape_cont = EscapeContinuation::None;
-        } else {
-            if current.is_whitespace() {
-                if matches!(current, '\n' | '\r')
-                    && escape_cont == EscapeContinuation::AfterEscapeString
-                {
-                    escape_cont = EscapeContinuation::ReadyAfterNewline;
-                }
-            } else {
-                escape_cont = EscapeContinuation::None;
-            }
-            out.push(current);
-            index += 1;
-        }
-    }
-    Ok(out)
-}
-
-/// Node's `SqlQueryGuard.stripLiteralsAndComments` for PostgreSQL: the
-/// statement with its comments, quoted text and identifiers and dollar-quoted
-/// bodies blanked, so what is left is its words.
-pub fn strip_literals_and_comments(sql: &str) -> Result<String, String> {
-    scan_postgres_sql(sql, LiteralHandling::BlankAll)
-}
-
 struct ConsolePatterns {
     blocked: Vec<(Regex, &'static str)>,
     control: Regex,
@@ -347,7 +158,7 @@ fn patterns() -> Result<&'static ConsolePatterns, String> {
 /// running against comment-stripped SQL so inline `/*...*/` comments cannot split
 /// blocked tokens from their parentheses or file-target literals.
 pub fn assert_postgres_statement_allowed(sql: &str) -> Result<(), String> {
-    let comment_stripped = scan_postgres_sql(sql, LiteralHandling::Keep)?;
+    let comment_stripped = strip_postgres_comments_keeping_literals(sql)?;
     for (pattern, label) in &patterns()?.blocked {
         if pattern.is_match(&comment_stripped) {
             return Err(format!(
@@ -376,7 +187,7 @@ pub fn assert_postgres_read_only(sql: &str) -> Result<(), String> {
                 .to_string(),
         );
     }
-    let without_strings = scan_postgres_sql(sql, LiteralHandling::BlankStrings)?;
+    let without_strings = strip_postgres_comments_and_string_literals(sql)?;
     if let Some(found) = patterns.server_functions.find(&without_strings) {
         let name: String = without_strings[found.range()]
             .trim_end_matches(|c: char| c == '(' || c == '"' || c.is_whitespace())
@@ -1132,8 +943,6 @@ mod tests {
                 .is_ok_and(|s| s.contains("; COMMIT;"))
         );
         assert!(strip_literals_and_comments("SELECT /*! 1 */").is_err());
-        assert_eq!(dollar_tag(&['$', '1', '$'], 0), None);
-        assert_eq!(dollar_tag(&['$', '$'], 0), Some("$$".to_string()));
     }
 
     #[test]
@@ -1143,10 +952,14 @@ mod tests {
                 .is_err_and(|e| e.starts_with("COPY ... PROGRAM is blocked"))
         );
         assert!(assert_postgres_statement_allowed("SELECT pg_read_file('/etc/passwd')").is_err());
-        // Adversarial comment, escape-string, dollar-quote, and double-quoted identifier bypass attempts.
+        // Adversarial comment, nested comment, escape-string, dollar-quote, and double-quoted identifier bypass attempts.
         for blocked in [
             r#"COPY "User" TO /*x*/ '/tmp/pwn'"#,
+            r#"COPY "User" TO /* outer /* inner */ */ '/tmp/pwn'"#,
             r#"COPY "User" TO E'/tmp/pwn'"#,
+            r#"SELECT E'\''; COPY "User" TO '/tmp/pwn'; -- '"#,
+            r#"SELECT E'\''; SELECT pg_read_file('/etc/passwd'); -- '"#,
+            r#"SELECT /* outer /* inner */ */ pg_read_file('/etc/passwd')"#,
             r#"COPY "User" TO $f$/tmp/pwn$f$"#,
             r#"COPY "User" FROM /*x*/ PROGRAM 'id'"#,
             "SELECT pg_read_file/*x*/('/etc/passwd')",

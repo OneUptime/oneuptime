@@ -72,6 +72,7 @@ fn sql_query_guard_allows_safe_queries_and_blocks_writes_and_smuggling() {
     assert!(validate_read_only_sql("SELECT 'DROP TABLE users' AS note FROM t;").is_ok());
     assert!(validate_read_only_sql("WITH cte AS (SELECT 1 AS a) SELECT a FROM cte").is_ok());
     assert!(validate_read_only_sql("SELECT \"delete\" FROM events -- drop table").is_ok());
+    assert!(validate_read_only_sql("SELECT \"file\", 'pg_read_file()' FROM events").is_ok());
     assert!(validate_read_only_sql("EXPLAIN SELECT * FROM metrics").is_ok());
 
     for bad in [
@@ -83,7 +84,17 @@ fn sql_query_guard_allows_safe_queries_and_blocks_writes_and_smuggling() {
         "WITH d AS (DELETE FROM users RETURNING *) SELECT * FROM d",
         "SELECT * INTO outfile_tbl FROM users",
         "SELECT 'a\\' ; DROP TABLE x'",
+        r"SELECT E'\''; DROP TABLE users; -- '",
+        r"SELECT E'\\'; DROP TABLE users",
         "SELECT /* outer /* inner */ */ 1",
+        "SELECT /* outer /* inner */ */ pg_read_file('/etc/passwd')",
+        "SELECT pg_read_file/*x*/('/etc/passwd')",
+        r#"SELECT "pg_read_file"('/etc/passwd')"#,
+        r#"SELECT "pg_read_file"/*x*/('/etc/passwd')"#,
+        r#"SELECT pg_catalog."dblink"('conn', 'SELECT 1')"#,
+        r#"SELECT "lo_import"('/etc/passwd')"#,
+        r#"SELECT "file"('/etc/passwd')"#,
+        r#"SELECT "xp_cmdshell"('whoami')"#,
         "SELECT /*!50000 DROP TABLE x */ 1",
         "SELECT xp_cmdshell('whoami')",
         "SELECT sp_configure('show advanced options', 1)",
@@ -92,6 +103,10 @@ fn sql_query_guard_allows_safe_queries_and_blocks_writes_and_smuggling() {
         assert!(
             validate_read_only_sql(bad).is_err(),
             "expected SqlQueryGuard to reject: {bad}"
+        );
+        assert!(
+            validate_read_only_sql_for_dialect(bad, SqlReadOnlyDialect::Postgres).is_err(),
+            "expected Postgres SqlQueryGuard to reject: {bad}"
         );
     }
 }

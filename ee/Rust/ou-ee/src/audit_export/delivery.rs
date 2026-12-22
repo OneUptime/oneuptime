@@ -7,6 +7,7 @@ use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
+use ou_http_kit::aws_sigv4::{compute_aws_sigv4, sha256_hex, AwsCanonicalSignInput};
 use ou_http_kit::tls::is_certificate_pem;
 use ou_http_kit::{
     node_tls_config, node_tls_config_trusting, send_pinned_request_direct, CertificateCheck,
@@ -17,7 +18,6 @@ use reqwest::Method;
 use rustls_pki_types::ServerName;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -386,57 +386,33 @@ pub struct S3Request<'a> {
 
 impl S3SigningKey<'_> {
     /// The headers that sign a request (AWS Signature Version 4): `x-amz-date`,
-    /// `x-amz-content-sha256` and `Authorization`.
+    /// `x-amz-content-sha256` and `Authorization`, delegated to the shared
+    /// `ou_http_kit::aws_sigv4::compute_aws_sigv4` signer.
     pub fn sign(&self, request: &S3Request<'_>, now: DateTime<Utc>) -> Vec<(String, String)> {
-        let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
-        let date_stamp = now.format("%Y%m%d").to_string();
-        let mut headers = vec![
-            ("host", request.host),
-            ("x-amz-content-sha256", request.payload_sha256),
-            ("x-amz-date", &amz_date),
-        ];
+        let mut headers = Vec::with_capacity(request.headers.len() + 1);
+        headers.push(("x-amz-content-sha256", request.payload_sha256));
         headers.extend_from_slice(request.headers);
-        headers.sort_unstable();
-        let canonical_headers: String = headers
-            .iter()
-            .map(|(name, value)| format!("{name}:{value}\n"))
-            .collect();
-        let names: Vec<&str> = headers.iter().map(|(name, _)| *name).collect();
-        let signed_headers = names.join(";");
-        let S3Request {
-            method,
-            path,
-            query,
-            payload_sha256,
-            ..
-        } = request;
-        let canonical_request = format!(
-            "{method}\n{path}\n{query}\n{canonical_headers}\n{signed_headers}\n{payload_sha256}"
-        );
-        let scope = format!("{date_stamp}/{}/s3/aws4_request", self.region);
-        let canonical_hash = hex::encode(Sha256::digest(canonical_request.as_bytes()));
-        let string_to_sign = format!("AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{canonical_hash}");
-
-        let k_date = hmac_sha256_bytes(
-            format!("AWS4{}", self.secret_access_key).as_bytes(),
-            date_stamp.as_bytes(),
-        );
-        let k_region = hmac_sha256_bytes(&k_date, self.region.as_bytes());
-        let k_service = hmac_sha256_bytes(&k_region, b"s3");
-        let k_signing = hmac_sha256_bytes(&k_service, b"aws4_request");
-        let signature = hex::encode(hmac_sha256_bytes(&k_signing, string_to_sign.as_bytes()));
-
-        let authorization = format!(
-            "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed_headers}, Signature={signature}",
-            self.access_key_id
-        );
+        let sig = compute_aws_sigv4(&AwsCanonicalSignInput {
+            method: request.method,
+            host: request.host,
+            canonical_uri: request.path,
+            canonical_query: request.query,
+            headers: &headers,
+            payload_sha256: request.payload_sha256,
+            access_key_id: self.access_key_id,
+            secret_access_key: self.secret_access_key,
+            session_token: None,
+            region: self.region,
+            service: "s3",
+            now,
+        });
         vec![
-            ("x-amz-date".to_string(), amz_date),
+            ("x-amz-date".to_string(), sig.amz_date),
             (
                 "x-amz-content-sha256".to_string(),
-                payload_sha256.to_string(),
+                request.payload_sha256.to_string(),
             ),
-            ("Authorization".to_string(), authorization),
+            ("Authorization".to_string(), sig.authorization),
         ]
     }
 }
@@ -984,7 +960,7 @@ async fn deliver_s3_batch(
     let _ = dest_type;
 
     let body = records_to_ndjson(records);
-    let payload_sha256 = hex::encode(Sha256::digest(body.as_bytes()));
+    let payload_sha256 = sha256_hex(body.as_bytes());
     let key_of_bucket = S3SigningKey {
         region,
         access_key_id: access_key,

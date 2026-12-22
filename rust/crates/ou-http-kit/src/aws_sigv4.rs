@@ -60,9 +60,52 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> lc_hmac::Tag {
     lc_hmac::sign(&lc_hmac::Key::new(lc_hmac::HMAC_SHA256, key), data)
 }
 
-/// The request's headers with its signature, in the order Node writes them: those
-/// given, `X-Amz-Date`, `X-Amz-Security-Token` for a session, `Authorization`.
-pub fn sign_aws_request(input: &AwsSignInput<'_>) -> Vec<(String, String)> {
+/// One pre-canonicalized request to sign with AWS Signature Version 4.
+///
+/// Use this when the caller already has a URI-encoded canonical path, canonical
+/// query string, and pre-hashed SHA-256 payload digest (for example S3 uploads
+/// with `x-amz-content-sha256` or `UNSIGNED-PAYLOAD`).
+#[derive(Debug, Clone, Copy)]
+pub struct AwsCanonicalSignInput<'a> {
+    /// `POST`, `PUT`, `GET`...
+    pub method: &'a str,
+    /// The `Host` header value.
+    pub host: &'a str,
+    /// The canonical URI path (already URI-encoded).
+    pub canonical_uri: &'a str,
+    /// The canonical query string (already URI-encoded and sorted).
+    pub canonical_query: &'a str,
+    /// Additional headers to include in the signature besides `host`,
+    /// `x-amz-date`, and `x-amz-security-token`.
+    pub headers: &'a [(&'a str, &'a str)],
+    /// The lower-case hex SHA-256 of the payload (or `UNSIGNED-PAYLOAD`).
+    pub payload_sha256: &'a str,
+    /// The access key's id.
+    pub access_key_id: &'a str,
+    /// The access key's secret.
+    pub secret_access_key: &'a str,
+    /// A session's token, for temporary credentials.
+    pub session_token: Option<&'a str>,
+    /// The Region.
+    pub region: &'a str,
+    /// The service, such as `s3` or `ses`.
+    pub service: &'a str,
+    /// When it is signed.
+    pub now: DateTime<Utc>,
+}
+
+/// The SigV4 timestamp (`x-amz-date`) and `Authorization` header value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AwsSigV4Signature {
+    /// Formatted `YYYYMMDDTHHMMSSZ` timestamp.
+    pub amz_date: String,
+    /// `AWS4-HMAC-SHA256 Credential=..., SignedHeaders=..., Signature=...` header value.
+    pub authorization: String,
+}
+
+/// Computes an AWS Signature Version 4 `Authorization` header and `amz_date`
+/// for a request whose URI, query string, and payload SHA-256 are already canonical.
+pub fn compute_aws_sigv4(input: &AwsCanonicalSignInput<'_>) -> AwsSigV4Signature {
     let amz_date = input.now.format("%Y%m%dT%H%M%SZ").to_string();
     let date_stamp = amz_date.get(..8).unwrap_or_default();
     let region = input.region.trim().to_lowercase();
@@ -95,6 +138,45 @@ pub fn sign_aws_request(input: &AwsSignInput<'_>) -> Vec<(String, String)> {
         .collect::<Vec<_>>()
         .join(";");
 
+    let canonical_request = [
+        input.method,
+        input.canonical_uri,
+        input.canonical_query,
+        &canonical_headers,
+        &signed_headers,
+        input.payload_sha256,
+    ]
+    .join("\n");
+    let scope = format!("{date_stamp}/{region}/{service}/aws4_request");
+    let string_to_sign = [
+        "AWS4-HMAC-SHA256",
+        &amz_date,
+        &scope,
+        &sha256_hex(canonical_request.as_bytes()),
+    ]
+    .join("\n");
+    let k_date = hmac_sha256(
+        format!("AWS4{}", input.secret_access_key).as_bytes(),
+        date_stamp.as_bytes(),
+    );
+    let k_region = hmac_sha256(k_date.as_ref(), region.as_bytes());
+    let k_service = hmac_sha256(k_region.as_ref(), service.as_bytes());
+    let k_signing = hmac_sha256(k_service.as_ref(), b"aws4_request");
+    let signature = hex::encode(hmac_sha256(k_signing.as_ref(), string_to_sign.as_bytes()));
+
+    let authorization = format!(
+        "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed_headers}, Signature={signature}",
+        input.access_key_id
+    );
+    AwsSigV4Signature {
+        amz_date,
+        authorization,
+    }
+}
+
+/// The request's headers with its signature, in the order Node writes them: those
+/// given, `X-Amz-Date`, `X-Amz-Security-Token` for a session, `Authorization`.
+pub fn sign_aws_request(input: &AwsSignInput<'_>) -> Vec<(String, String)> {
     let mut query: Vec<(String, String)> = input
         .query
         .iter()
@@ -117,31 +199,20 @@ pub fn sign_aws_request(input: &AwsSignInput<'_>) -> Vec<(String, String)> {
             .join("/")
     };
     let payload_hash = sha256_hex(input.body);
-    let canonical_request = [
-        input.method,
-        &canonical_uri,
-        &canonical_query,
-        &canonical_headers,
-        &signed_headers,
-        &payload_hash,
-    ]
-    .join("\n");
-    let scope = format!("{date_stamp}/{region}/{service}/aws4_request");
-    let string_to_sign = [
-        "AWS4-HMAC-SHA256",
-        &amz_date,
-        &scope,
-        &sha256_hex(canonical_request.as_bytes()),
-    ]
-    .join("\n");
-    let k_date = hmac_sha256(
-        format!("AWS4{}", input.secret_access_key).as_bytes(),
-        date_stamp.as_bytes(),
-    );
-    let k_region = hmac_sha256(k_date.as_ref(), region.as_bytes());
-    let k_service = hmac_sha256(k_region.as_ref(), service.as_bytes());
-    let k_signing = hmac_sha256(k_service.as_ref(), b"aws4_request");
-    let signature = hex::encode(hmac_sha256(k_signing.as_ref(), string_to_sign.as_bytes()));
+    let sig = compute_aws_sigv4(&AwsCanonicalSignInput {
+        method: input.method,
+        host: input.host,
+        canonical_uri: &canonical_uri,
+        canonical_query: &canonical_query,
+        headers: input.headers,
+        payload_sha256: &payload_hash,
+        access_key_id: input.access_key_id,
+        secret_access_key: input.secret_access_key,
+        session_token: input.session_token,
+        region: input.region,
+        service: input.service,
+        now: input.now,
+    });
 
     // The headers given, then the signature's: one given under the same name is
     // replaced where it stands, as a JavaScript object's key is.
@@ -153,17 +224,11 @@ pub fn sign_aws_request(input: &AwsSignInput<'_>) -> Vec<(String, String)> {
     for (name, value) in input.headers {
         put(name, (*value).to_owned());
     }
-    put("X-Amz-Date", amz_date);
+    put("X-Amz-Date", sig.amz_date);
     if let Some(token) = input.session_token.filter(|t| !t.is_empty()) {
         put("X-Amz-Security-Token", token.to_owned());
     }
-    put(
-        "Authorization",
-        format!(
-            "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed_headers}, Signature={signature}",
-            input.access_key_id
-        ),
-    );
+    put("Authorization", sig.authorization);
     headers
 }
 
@@ -350,6 +415,50 @@ mod tests {
             .unwrap_or_default()
             .contains("SignedHeaders=content-type;host;x-amz-date;x-amz-target,"));
         assert_eq!(header_value(&base, "x-amz-security-token"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn compute_aws_sigv4_matches_s3_pre_encoded_put_object() -> Result<(), &'static str> {
+        let now = Utc
+            .with_ymd_and_hms(2026, 4, 15, 10, 20, 30)
+            .single()
+            .ok_or("time")?;
+        let payload = b"{\"hello\":\"s3\"}\n";
+        let payload_sha256 = sha256_hex(payload);
+        let canonical_sig = compute_aws_sigv4(&AwsCanonicalSignInput {
+            method: "PUT",
+            host: "my-bucket.s3.us-east-1.amazonaws.com",
+            canonical_uri: "/audit/2026/04/15/file%20name.ndjson",
+            canonical_query: "",
+            headers: &[("x-amz-content-sha256", payload_sha256.as_str())],
+            payload_sha256: &payload_sha256,
+            access_key_id: "AKIDEXAMPLE",
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            session_token: None,
+            region: "us-east-1",
+            service: "s3",
+            now,
+        });
+        let raw_headers = sign_aws_request(&AwsSignInput {
+            method: "PUT",
+            host: "my-bucket.s3.us-east-1.amazonaws.com",
+            path: "/audit/2026/04/15/file name.ndjson",
+            query: &[],
+            headers: &[("x-amz-content-sha256", payload_sha256.as_str())],
+            body: payload,
+            access_key_id: "AKIDEXAMPLE",
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            session_token: None,
+            region: "us-east-1",
+            service: "s3",
+            now,
+        });
+        assert_eq!(canonical_sig.amz_date, "20260415T102030Z");
+        assert_eq!(
+            Some(canonical_sig.authorization.as_str()),
+            header_value(&raw_headers, "authorization")
+        );
         Ok(())
     }
 }
