@@ -2781,6 +2781,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_privacy_policy_covers_connected_services_slack(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = open_app(HomeState::new(HomeServerConfig::default())?);
+        let (status, _, html) = get_text(&app, "/legal/privacy").await?;
+        assert_eq!(status, StatusCode::OK);
+        for expected in [
+            "<h3>Connected Services: Slack</h3>",
+            "What we receive from Slack.",
+            "channels:history",
+            "groups:history",
+            "im:history",
+            "pins:read",
+            "reactions:read",
+            "users:read.email",
+            "usergroups:write",
+            "Active triggers only",
+            "Private channel isolation and access controls.",
+            "How we store and protect Slack data.",
+            "Retention and deletion.",
+            "privacy@oneuptime.com",
+        ] {
+            assert!(
+                html.contains(expected),
+                "expected /legal/privacy to contain {expected:?}"
+            );
+        }
+        // Group DM scopes were removed from the manifest and must not be claimed.
+        assert!(!html.contains("mpim:read"));
+        assert!(!html.contains("mpim:history"));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn the_home_page_names_who_air_gapped_installs_are_built_for(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let state = HomeState::new(HomeServerConfig::default())?;
