@@ -202,12 +202,26 @@ mod coverage_push_tests {
         sqlx::query(
             r#"INSERT INTO "NetworkDeviceDiscoveryScan" (
                    "_id", "projectId", "probeId", "name", "status", "cidr",
-                   "createdAt", "updatedAt", "version"
-               ) VALUES ($1, $2, $3, 'Scan 1', 'Completed', '10.0.0.0/24', NOW(), NOW(), 1)"#,
+                   "completedAt", "discoveredDevices", "createdAt", "updatedAt", "version"
+               ) VALUES (
+                   $1, $2, $3, 'Scan 1', 'Completed', '10.0.0.0/24', NOW(),
+                   '[{"ipAddress":"10.0.0.5","hostname":"edge-1","isReachable":true}]'::jsonb,
+                   NOW(), NOW(), 1
+               )"#,
         )
         .bind(scan_id)
         .bind(pid)
         .bind(probe_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkDeviceAutoImportRule" (
+                   "_id", "projectId", "name", "isEnabled", "isExclusion", "ipMatchTarget",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, 'Import All', TRUE, FALSE, '10.0.0.0/24', NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
         .execute(&pool)
         .await?;
 

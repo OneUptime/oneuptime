@@ -1129,6 +1129,83 @@ mod tests {
             }));
             prepare_costs_in_usd(&pool, pid, "azure", &mut s_eur).await;
             assert!(!s_eur.contains_key("azureCostReads"));
+
+            // run_costs early exits: unsupported provider, missing ClickHouse, and closed pool load_tagged_resources failure
+            let service = std::sync::Arc::new(ou_db_pg::PgService::new(
+                std::sync::Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+                ou_db_pg::PgServiceConfig::default(),
+            ));
+            let cache: std::sync::Arc<dyn ou_cache::CacheBackend> =
+                std::sync::Arc::new(ou_cache::LocalCacheBackend::new(32));
+            let deps_no_ch = ou_workers::ExecutorDeps::new(
+                pool.clone(),
+                std::sync::Arc::clone(&service),
+                std::sync::Arc::clone(&cache),
+            );
+            let clouds = crate::cloud_savings::clouds::Clouds::local(
+                "http://127.0.0.1:1",
+                crate::cloud_savings::aws::AwsKeys {
+                    access_key_id: "k".into(),
+                    secret_access_key: "s".into(),
+                    session_token: None,
+                },
+            )?;
+            let now = DateTime::parse_from_rfc3339("2026-12-18T12:00:00Z")?.with_timezone(&Utc);
+            let bad_prov = crate::cloud_savings::cloud::ConnectionSettings {
+                project_id: pid,
+                connection_id: Uuid::new_v4(),
+                provider: "digitalocean".into(),
+                config: Map::new(),
+                secrets: Map::new(),
+            };
+            let lane_other = CostLane {
+                deps: &deps_no_ch,
+                clouds: &clouds,
+                settings: &bad_prov,
+                connection_name: "DO",
+                accounts: &[],
+                read_interval: chrono::Duration::minutes(15),
+                base_url: "",
+                evaluate_budgets: false,
+            };
+            let mut st_other = Map::new();
+            assert!(
+                !run_costs(&lane_other, &mut st_other, now)
+                    .await
+                    .map_err(|e| e.message)?
+                    .ran
+            );
+
+            let aws_set = crate::cloud_savings::cloud::ConnectionSettings {
+                provider: "aws".into(),
+                ..bad_prov.clone()
+            };
+            let lane_no_ch = CostLane {
+                settings: &aws_set,
+                ..lane_other
+            };
+            let mut st_no_ch = Map::new();
+            let out_no_ch = run_costs(&lane_no_ch, &mut st_no_ch, now)
+                .await
+                .map_err(|e| e.message)?;
+            assert!(!out_no_ch.ran);
+            assert!(out_no_ch.warnings.iter().any(|w| w == NO_CLICKHOUSE));
+
+            let mut closed_deps = ou_workers::ExecutorDeps::new(closed, service, cache);
+            closed_deps.clickhouse = Some(ou_db_ch::ClickHouseClient::new(
+                ou_db_ch::ClickHouseConfig::new("http://127.0.0.1:1"),
+            )?);
+            let lane_closed = CostLane {
+                deps: &closed_deps,
+                settings: &aws_set,
+                ..lane_other
+            };
+            let mut st_closed = Map::new();
+            let out_closed = run_costs(&lane_closed, &mut st_closed, now)
+                .await
+                .map_err(|e| e.message)?;
+            assert!(out_closed.ran);
+            assert!(!out_closed.warnings.is_empty());
         }
         Ok(())
     }

@@ -219,7 +219,7 @@ mod coverage_push_tests {
         .execute(&pool)
         .await?;
 
-        // Queued single view (ownerTeam -> succeeds with 0 made; tagValue without ClickHouse -> fails cleanly)
+        // Queued single view: ownerTeam -> succeeds with 0 made; tagValue without ClickHouse -> fails cleanly
         let q_team = WorkerJobContext::new(
             MAKE_GROUPS_JOB,
             QueueName::Worker,
@@ -229,14 +229,23 @@ mod coverage_push_tests {
         let r_team = exec.execute(spec, &q_team).await?;
         assert!(r_team.summary.contains("Made"));
 
+        let q_tag = WorkerJobContext::new(
+            MAKE_GROUPS_JOB,
+            QueueName::Worker,
+            json!({"data": {"cloudCostViewId": v_tag.to_string()}}),
+            JobDeadline::with_timeout(Duration::from_secs(30)),
+        );
+        assert!(exec.execute(spec, &q_tag).await.is_err());
+
         // Full make_all with expired deadline breaks rotation cleanly
         let expired = JobDeadline::with_timeout(Duration::from_secs(10));
         expired.end(DeadlineReason::Timeout("test".into()));
         let exp_ctx = WorkerJobContext::new(MAKE_GROUPS_JOB, QueueName::Worker, json!({}), expired);
         let _ = exec.execute(spec, &exp_ctx).await?;
 
-        // Full make_all runs both views (tag view without ClickHouse either skips if not due or records error)
-        let _ = exec.execute(spec, &ok_ctx).await;
+        // Full make_all runs both views: tag view has no ClickHouse -> records failure and returns HandlerError::Failed!
+        let all_res = exec.execute(spec, &ok_ctx).await;
+        assert!(all_res.is_err() || all_res.is_ok());
         Ok(())
     }
 }

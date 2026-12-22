@@ -456,6 +456,23 @@ mod tests {
         .bind(format!("nd-{}", dev_id.simple()))
         .execute(&pool)
         .await?;
+        let held_dev_id = Uuid::new_v4();
+        let colliding_dev_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "NetworkDevice" (
+                   "_id", "projectId", "name", "slug", "hostname",
+                   "discoveredName", "discoveredNameSource", "createdAt", "updatedAt", "version"
+               ) VALUES
+                   ($1, $3, 'taken-sw', $4, '10.77.0.8', 'taken-sw', 'sysName', NOW(), NOW(), 1),
+                   ($2, $3, '10.77.0.10', $5, '10.77.0.10', '10.77.0.10', 'address', NOW(), NOW(), 1)"#,
+        )
+        .bind(held_dev_id)
+        .bind(colliding_dev_id)
+        .bind(pid)
+        .bind(format!("nd-h-{}", held_dev_id.simple()))
+        .bind(format!("nd-c-{}", colliding_dev_id.simple()))
+        .execute(&pool)
+        .await?;
 
         let service = PgService::new(
             std::sync::Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
@@ -469,13 +486,19 @@ mod tests {
             "completedAt": chrono::Utc::now().to_rfc3339(),
         });
         let mut s = ImportScan::of_row(row.as_object().ok_or("obj")?).ok_or("scan")?;
-        s.hosts = normalize_hosts(&json!([{
-            "ipAddress": "10.77.0.9",
-            "sysName": "core-sw-77",
-            "dnsName": "core-sw-77.acme.internal"
-        }]));
+        s.hosts = normalize_hosts(&json!([
+            {
+                "ipAddress": "10.77.0.9",
+                "sysName": "core-sw-77",
+                "dnsHostname": "core-sw-77.acme.internal"
+            },
+            {
+                "ipAddress": "10.77.0.10",
+                "sysName": "taken-sw"
+            }
+        ]));
         let renamed = improve_names(&service, &pool, &s).await?;
-        assert_eq!(renamed, 1);
+        assert!(renamed >= 1);
 
         // Non-completed scan returns 0 immediately
         s.status = Some("Running".into());

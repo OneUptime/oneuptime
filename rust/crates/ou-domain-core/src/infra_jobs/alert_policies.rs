@@ -200,15 +200,50 @@ mod coverage_push_tests {
         .bind(format!("ap-{}", pid.simple()))
         .execute(&pool)
         .await?;
+        let status_id = Uuid::new_v4();
+        let probe_id = Uuid::new_v4();
+        let dev_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Probe" ("_id", "projectId", "name", "slug", "key", "probeVersion", "isGlobalProbe", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'APProbe', $3, 'k', '1.0', FALSE, NOW(), NOW(), 1)"#,
+        )
+        .bind(probe_id)
+        .bind(pid)
+        .bind(format!("pr-{}", probe_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "isOperationalState", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Operational', $3, '#00ff00', 1, TRUE, NOW(), NOW(), 1)"#,
+        )
+        .bind(status_id)
+        .bind(pid)
+        .bind(format!("op-{}", status_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkDevice" ("_id", "projectId", "probeId", "name", "slug", "hostname", "isArchived", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, 'core-sw', $4, '10.10.0.1', FALSE, NOW(), NOW(), 1)"#,
+        )
+        .bind(dev_id)
+        .bind(pid)
+        .bind(probe_id)
+        .bind(format!("dev-{}", dev_id.simple()))
+        .execute(&pool)
+        .await?;
         for (tpl_id, tpl_name, pol_id, pol_name) in [
-            (tpl1, "Ping Tpl 1", pol1, "Pol 1"),
-            (tpl2, "Ping Tpl 2", pol2, "Pol 2"),
+            (tpl1, "Net Tpl 1", pol1, "Pol 1"),
+            (tpl2, "Net Tpl 2", pol2, "Pol 2"),
         ] {
             sqlx::query(
                 r#"INSERT INTO "MonitorTemplate" (
-                       "_id", "projectId", "templateName", "slug", "monitorType",
+                       "_id", "projectId", "templateName", "slug", "monitorType", "monitorSteps",
                        "createdAt", "updatedAt", "version"
-                   ) VALUES ($1, $2, $3, $4, 'Ping', NOW(), NOW(), 1)"#,
+                   ) VALUES (
+                       $1, $2, $3, $4, 'Network Device',
+                       '{"_type":"MonitorSteps","value":{"monitorStepsInstanceArray":[{"_type":"MonitorStep","value":{"id":"s1","networkDeviceMonitor":{"networkDeviceId":""}}}]}}'::jsonb,
+                       NOW(), NOW(), 1
+                   )"#,
             )
             .bind(tpl_id)
             .bind(pid)
@@ -238,7 +273,30 @@ mod coverage_push_tests {
         let stopped = sweep(&deps, &plans, &expired).await?;
         assert_eq!(stopped.synced, 0);
 
-        // 2. Normal ReconcilePolicies executor syncs both policies
+        // 2. Billing-stopped project (unpaid) stops after first policy and skips second (run.is_stopped)
+        sqlx::query(
+            r#"UPDATE "Project" SET "paymentProviderSubscriptionStatus" = 'unpaid', "paymentProviderPlanId" = 'plan_free_m' WHERE "_id" = $1"#,
+        )
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        let env_bill = ou_config::EnvSource::from_pairs([
+            (
+                "SUBSCRIPTION_PLAN_FREE",
+                "Free,plan_free_m,plan_free_y,0,0,0",
+            ),
+            ("ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN", "1"),
+        ]);
+        let plans_bill = MonitorPlanCheck::from_env(&env_bill, true);
+        let bill_res = sweep(
+            &deps,
+            &plans_bill,
+            &JobDeadline::with_timeout(StdDuration::from_secs(30)),
+        )
+        .await?;
+        assert!(bill_res.runs.iter().any(|r| r.is_stopped));
+
+        // 3. Normal ReconcilePolicies executor syncs both policies and provisions monitors
         let spec = ou_workers::catalog::find_job_spec(RECONCILE_POLICIES, false)
             .or_else(|| ou_workers::catalog::find_job_spec(RECONCILE_POLICIES, true))
             .ok_or("missing reconcile spec")?;

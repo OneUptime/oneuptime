@@ -762,7 +762,8 @@ mod tests {
         .execute(&pool)
         .await?;
 
-        let client = LiveControllerProber::new(pool).with_encryption_secrets("test-sec", None);
+        let client =
+            LiveControllerProber::new(pool.clone()).with_encryption_secrets("test-sec", None);
         client.ensure_jobs_schema().await?;
 
         // 1. load_saved_meraki: with project_id, without project_id, missing
@@ -825,6 +826,45 @@ mod tests {
             )
             .await?;
         assert!(ok.is_ok());
+
+        // 5. load_saved_meraki without project_id + read_now (bad ids, missing, enabled, disabled)
+        assert!(client
+            .load_saved_meraki(cid, None, None, None)
+            .await?
+            .is_some());
+        assert!(client.read_now("bad-pid", &cid.to_string()).await.is_err());
+        assert!(client.read_now(&pid.to_string(), "bad-cid").await.is_err());
+        assert!(client
+            .read_now(&pid.to_string(), &Uuid::new_v4().to_string())
+            .await
+            .is_err());
+        let queued = client.read_now(&pid.to_string(), &cid.to_string()).await?;
+        assert_eq!(queued["queued"], true);
+        sqlx::query(
+            r#"UPDATE "NetworkControllerConnection" SET "isEnabled" = FALSE WHERE "_id" = $1"#,
+        )
+        .bind(cid)
+        .execute(&pool)
+        .await?;
+        assert!(client
+            .read_now(&pid.to_string(), &cid.to_string())
+            .await
+            .is_err());
+
+        // 6. Closed pool returns ServiceUnavailable cleanly
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        let closed_client = LiveControllerProber::new(closed);
+        assert!(closed_client
+            .load_saved_meraki(cid, None, None, None)
+            .await
+            .is_err());
+        assert!(closed_client
+            .read_now(&pid.to_string(), &cid.to_string())
+            .await
+            .is_err());
         Ok(())
     }
 }

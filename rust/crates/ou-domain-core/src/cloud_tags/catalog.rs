@@ -747,8 +747,25 @@ mod tests {
             type_display_name("", "AWS::EC2::Instance"),
             "Instance (EC2)"
         );
+        assert_eq!(provider_label("aws"), "AWS");
+        assert_eq!(provider_label("azure"), "Azure");
         assert_eq!(provider_label("gcp"), "Google Cloud");
         assert_eq!(provider_label("openstack"), "openstack");
+        assert_eq!(
+            readable_type("custom.googleapis.com/Thing"),
+            "Thing (Custom)"
+        );
+        assert_eq!(
+            readable_type("custom.googleapis.com/"),
+            "custom.googleapis.com/"
+        );
+        assert_eq!(
+            readable_type("custom.googleapis.com/a/b"),
+            "custom.googleapis.com/a/b"
+        );
+        assert_eq!(readable_type("___"), "___");
+        assert_eq!(readable_type("Microsoft.Compute/vms"), "Vm (Compute)");
+        assert_eq!(type_display_name("aws", ""), "");
         // What Node's getReadableCloudResourceType answered for each.
         for (resource_type, words) in [
             (

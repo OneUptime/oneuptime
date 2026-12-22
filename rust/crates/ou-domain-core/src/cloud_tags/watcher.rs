@@ -1191,7 +1191,11 @@ mod tests {
         ));
         let cache: Arc<dyn ou_cache::CacheBackend> =
             Arc::new(ou_cache::LocalCacheBackend::new(100));
-        let deps = ExecutorDeps::new(pool.clone(), service, cache);
+        let mut deps = ExecutorDeps::new(pool.clone(), service, cache);
+        let ch_guard = ou_db_ch::testing::fresh_clickhouse_tables(&["ChangeEventV1"]).await?;
+        if let Some((_, ch)) = &ch_guard {
+            deps.clickhouse = Some(ch.clone());
+        }
         let mut reg = DomainExecutorRegistry::ported_only();
         register_executors(&mut reg, &deps);
 
@@ -1225,7 +1229,21 @@ mod tests {
         let exec_res = exec.execute(spec, &ok_ctx).await?;
         assert_eq!(exec_res.records_processed, 1);
 
-        // 3. Clear lastCountedDay in watchState and run again to cover UPDATE branch of keep_count!
+        // 3. Seed an open CloudTagFinding with stale missingTags + clear lastCountedDay in watchState:
+        //    second run updates CloudTagCoverageDay AND updates missingTags (lines 518-525);
+        //    third run (after adding the tag) resolves the finding!
+        sqlx::query(
+            r#"INSERT INTO "CloudTagFinding" (
+                   "_id", "projectId", "cloudResourceId", "missingTags", "foundAt",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, $3, '["owner","extra-stale"]'::jsonb, NOW(), NOW(), NOW(), 1)
+               ON CONFLICT DO NOTHING"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(res_id)
+        .execute(&pool)
+        .await?;
         sqlx::query(
             r#"UPDATE "CloudTagSetting" SET "watchState" = '{}'::jsonb WHERE "projectId" = $1"#,
         )
@@ -1236,6 +1254,18 @@ mod tests {
             .await
             .map_err(|e| format!("{e:?}"))?;
         assert_eq!(second.days_counted, 1);
+
+        // Now add the missing tag to the resource so read_open_findings_again resolves the open finding!
+        sqlx::query(
+            r#"UPDATE "CloudResource" SET "cloudTags" = '{"owner":"platform"}'::jsonb WHERE "_id" = $1"#,
+        )
+        .bind(res_id)
+        .execute(&pool)
+        .await?;
+        let third = run_for_project(&deps, pid, Utc::now())
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(third.resolved >= 1);
         Ok(())
     }
 }

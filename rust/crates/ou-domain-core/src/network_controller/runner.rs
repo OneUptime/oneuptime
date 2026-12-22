@@ -736,8 +736,8 @@ mod tests {
                    "createdAt", "updatedAt", "version"
                ) VALUES (
                    $1, $2, 'Branch Meraki', 'meraki',
-                   '{"organizationId":"org-1","region":"global"}'::jsonb,
-                   '{"apiKey":"mk-test-key"}'::jsonb, TRUE, NOW(), NOW(), 1
+                   '{"organizationId":"202","region":"global"}'::jsonb,
+                   '{"apiKey":"0123456789abcdef0123456789abcdef01234567"}'::jsonb, TRUE, NOW(), NOW(), 1
                )"#,
         )
         .bind(cid)
@@ -799,30 +799,76 @@ mod tests {
         let meraki_app = axum::Router::new().route(
             "/{*rest}",
             axum::routing::get(|axum::extract::Path(rest): axum::extract::Path<String>| async move {
-                if rest.ends_with("organizations/org-1") {
+                if rest.ends_with("organizations/202") {
                     return (
                         axum::http::StatusCode::OK,
-                        json!({"id": "org-1", "name": "Acme Org"}).to_string(),
+                        json!({"id": "202", "name": "Acme Org"}).to_string(),
                     );
                 }
-                if rest.ends_with("organizations/org-1/networks") {
+                if rest.ends_with("organizations/202/networks") {
                     return (
                         axum::http::StatusCode::OK,
                         json!([{"id": "N_1", "name": "HQ", "productTypes": ["appliance", "switch"]}]).to_string(),
                     );
                 }
-                if rest.ends_with("organizations/org-1/devices") {
+                if rest.ends_with("organizations/202/devices") {
+                    return (
+                        axum::http::StatusCode::OK,
+                        json!([
+                            {
+                                "serial": "Q2XX-1111-2222",
+                                "name": "mx-1",
+                                "model": "MX68",
+                                "networkId": "N_1",
+                                "productType": "appliance",
+                                "lanIp": "10.1.1.1",
+                                "mac": "aa:bb:cc:dd:ee:01"
+                            },
+                            {
+                                "serial": "Q2SW-3333-4444",
+                                "name": "sw-1",
+                                "model": "MS225",
+                                "networkId": "N_1",
+                                "productType": "switch",
+                                "lanIp": "10.1.1.2",
+                                "mac": "aa:bb:cc:dd:ee:02"
+                            }
+                        ])
+                        .to_string(),
+                    );
+                }
+                if rest.ends_with("/topology/linkLayer") {
+                    return (
+                        axum::http::StatusCode::OK,
+                        json!({
+                            "nodes": [
+                                {"derivedId": "Q2XX-1111-2222", "type": "device", "discovered": {"lldp": []}},
+                                {"derivedId": "Q2SW-3333-4444", "type": "device", "discovered": {"lldp": []}}
+                            ],
+                            "links": [
+                                {
+                                    "ends": [
+                                        {"node": {"derivedId": "Q2XX-1111-2222"}, "discovered": {"lldp": {"portId": "1"}}},
+                                        {"node": {"derivedId": "Q2SW-3333-4444"}, "discovered": {"lldp": {"portId": "24"}}}
+                                    ]
+                                }
+                            ]
+                        })
+                        .to_string(),
+                    );
+                }
+                if rest.ends_with("/clients") {
                     return (
                         axum::http::StatusCode::OK,
                         json!([{
-                            "serial": "Q2XX-1111-2222",
-                            "name": "mx-1",
-                            "model": "MX68",
-                            "networkId": "N_1",
-                            "productType": "appliance",
-                            "lanIp": "10.1.1.1",
-                            "mac": "aa:bb:cc:dd:ee:01"
-                        }]).to_string(),
+                            "id": "cl-1",
+                            "mac": "11:22:33:44:55:66",
+                            "description": "laptop-1",
+                            "ip": "10.1.1.50",
+                            "recentDeviceSerial": "Q2SW-3333-4444",
+                            "switchport": "2"
+                        }])
+                        .to_string(),
                     );
                 }
                 (axum::http::StatusCode::OK, "[]".to_string())

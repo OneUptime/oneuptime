@@ -1051,6 +1051,26 @@ mod coverage_push_tests {
             dashboard_url,
         };
         assert!(fail_hooks.lock_monitor(&mon_id.to_string()).await.is_err());
+
+        // 8. Closed-pool queue_follow_up logs error gracefully without panicking
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        let closed_service = PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(closed, None)),
+            PgServiceConfig::default(),
+        );
+        queue_follow_up(
+            &closed_service,
+            &StatusChange {
+                id: Uuid::new_v4(),
+                project_id: pid,
+                monitor_id: mon_id,
+                status_id: ms_down,
+            },
+        )
+        .await;
         Ok(())
     }
 }

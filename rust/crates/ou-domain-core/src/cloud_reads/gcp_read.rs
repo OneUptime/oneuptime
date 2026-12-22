@@ -1526,30 +1526,10 @@ mod tests {
 
         let app = Router::new().route(
             "/{*rest}",
-            post(|Path(rest): Path<String>| async move {
-                if rest.contains("token") {
-                    return (
-                        StatusCode::OK,
-                        json!({"access_token": "gcp-read-tok", "expires_in": 3600}).to_string(),
-                    );
-                }
+            post(|| async move {
                 (
                     StatusCode::OK,
-                    json!({
-                        "status": "success",
-                        "data": {
-                            "resultType": "vector",
-                            "result": [{
-                                "metric": {
-                                    "route": "/health",
-                                    "instance_id": "1001",
-                                    "zone": "us-central1-a"
-                                },
-                                "value": [1766052000, "12"]
-                            }]
-                        }
-                    })
-                    .to_string(),
+                    json!({"access_token": "gcp-read-tok", "expires_in": 3600}).to_string(),
                 )
             })
             .get(
@@ -1702,6 +1682,23 @@ mod tests {
         assert!(res.points_written >= 2);
         assert!(res.next_state.contains_key("gcpOpsAgentSeen"));
         assert!(res.next_state.contains_key("gcpSplitValues"));
+
+        // Zero-budget read_projects hits ReadError::BudgetSpent at sign_in/resolve_projects
+        let empty_budget = ReadBudget::new(0, std::time::Duration::from_secs(10));
+        let spent = read_projects(GcpReadAsk {
+            clouds: &clouds,
+            settings: &settings,
+            state: &initial_state,
+            service_name: "gcp-prod",
+            connection_id: "conn-1",
+            now,
+            budget: &empty_budget,
+            added_metrics: &added,
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(!spent.complete);
+        assert!(spent.warnings.iter().any(|w| w == GCP_BUDGET_SPENT_WARNING));
         Ok(())
     }
 

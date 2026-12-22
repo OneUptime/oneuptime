@@ -1228,8 +1228,9 @@ mod coverage_push_tests {
         .bind(format!("ptpl-{sfx}"))
         .execute(&pool)
         .await?;
-        // Pre-seed 4 devices so give_monitor runs 4 times under unpriv_props -> hits MAX_ALIKE_MONITOR_FAILURES!
-        for i in 10..=13 {
+        // Pre-seed 11 devices so give_monitor runs 11 times under limited_importer -> hits MAX_ALIKE_MONITOR_FAILURES (10)!
+        let mut fail_hosts_list = Vec::new();
+        for i in 10..=20 {
             let did = Uuid::new_v4();
             sqlx::query(
                 r#"INSERT INTO "NetworkDevice"
@@ -1244,14 +1245,18 @@ mod coverage_push_tests {
             .bind(format!("10.60.0.{i}"))
             .execute(&pool)
             .await?;
+            fail_hosts_list.push(json!({
+                "ipAddress": format!("10.60.0.{i}"),
+                "hostname": format!("fail-{i}"),
+                "isReachable": true
+            }));
         }
-        let fail_hosts_with_new = json!([
-            {"ipAddress": "10.60.0.10", "hostname": "fail-10", "isReachable": true},
-            {"ipAddress": "10.60.0.11", "hostname": "fail-11", "isReachable": true},
-            {"ipAddress": "10.60.0.12", "hostname": "fail-12", "isReachable": true},
-            {"ipAddress": "10.60.0.13", "hostname": "fail-13", "isReachable": true},
-            {"ipAddress": "10.60.0.14", "hostname": "new-unpriv", "isReachable": true}
-        ]);
+        fail_hosts_list.push(json!({
+            "ipAddress": "10.60.0.21",
+            "hostname": "new-unpriv",
+            "isReachable": true
+        }));
+        let fail_hosts_with_new = Value::Array(fail_hosts_list);
         sqlx::query(
             r#"UPDATE "NetworkDeviceDiscoveryScan" SET "discoveredDevices" = $2 WHERE "_id" = $1"#,
         )
@@ -1263,7 +1268,11 @@ mod coverage_push_tests {
             .read_scan(fail_scan)
             .await?
             .ok_or("missing fail_scan")?;
-        let unpriv_rules = enabled_rules(&pool, pid).await?;
+        let unpriv_rules: Vec<ImportRule> = enabled_rules(&pool, pid)
+            .await?
+            .into_iter()
+            .filter(|r| r.id == import_rule_id)
+            .collect();
         let unpriv_templates = importer.templates(pid, &unpriv_rules).await?;
         let unpriv_pass = Pass {
             scan: &loaded_fail_scan,
@@ -1272,9 +1281,29 @@ mod coverage_push_tests {
             actor: &Actor::Person(unpriv_props),
             is_dry_run: false,
         };
+        // Enable plan limit (max 1 active monitor, already exceeded) so maker.monitor fails repeatedly -> MAX_ALIKE_MONITOR_FAILURES!
+        sqlx::query(
+            r#"UPDATE "Project" SET "paymentProviderPlanId" = 'plan_free_m', "paymentProviderSubscriptionStatus" = 'active' WHERE "_id" = $1"#,
+        )
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        let env_lim = ou_config::EnvSource::from_pairs([
+            (
+                "SUBSCRIPTION_PLAN_FREE",
+                "Free,plan_free_m,plan_free_y,0,0,0",
+            ),
+            ("ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN", "1"),
+        ]);
+        let limited_plans = MonitorPlanCheck::from_env(&env_lim, true);
+        let limited_importer = AutoImporter {
+            service: &service,
+            pool: &pool,
+            plans: &limited_plans,
+        };
         let mut unpriv_state = RunState::default();
         let mut unpriv_result = AutoImportResult::default();
-        importer
+        limited_importer
             .import_scan(&unpriv_pass, &mut unpriv_state, &mut unpriv_result)
             .await?;
         assert!(unpriv_result.devices_failed >= 1);

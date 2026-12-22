@@ -433,5 +433,30 @@ mod tests {
                 "The answer has more than {AWS_XML_MAX_ELEMENTS} elements."
             )))
         );
+
+        // Display impl + remaining entity & malformed-tag branches
+        let err_display = format!("{}", AwsXmlError("bad xml".into()));
+        assert_eq!(err_display, "bad xml");
+        assert_eq!(
+            decode_xml_entities("&lt;&gt;&amp;&quot;&apos; &#; &#x; &#0; &#xD800; &#x110000; &#xZZ; &unknown; &unclosed"),
+            "<>&\"' &#; &#x; &#0; &#xD800; &#x110000; &#xZZ; &unknown; &unclosed"
+        );
+        for (bad_xml, msg) in [
+            ("   ", "The answer is empty."),
+            ("<?xml version='1.0'", "A declaration is not closed."),
+            ("<a></a", "A closing tag is not closed."),
+            (
+                "<a></b>",
+                "A closing tag does not match the element it closes (\"b\").",
+            ),
+            ("<a<b></a>", "A tag is not closed."),
+            ("<a>unclosed", "An element is not closed."),
+        ] {
+            assert_eq!(
+                parse_aws_xml(bad_xml),
+                Err(AwsXmlError(msg.to_string())),
+                "{bad_xml}"
+            );
+        }
     }
 }

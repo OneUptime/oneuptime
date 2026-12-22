@@ -2530,6 +2530,30 @@ mod coverage_push_tests {
             .site_id_of(&mut sites_dup, &dev, pid, &root_props, &mut cleanup_state)
             .await;
 
+        // Invalid site name (too long > 500 chars) fails service.create with BadData -> falls through to find_sites_by_name & marks key unavailable (lines 1592-1606)!
+        let huge_site = "S".repeat(600);
+        let mut sites_fail = AskSites {
+            site_name_by_serial: HashMap::from([(dev.serial.clone(), huge_site.clone())]),
+            id_by_key: HashMap::new(),
+            to_create: HashMap::from([(
+                to_name_key(&huge_site),
+                PlannedSite {
+                    name: huge_site.clone(),
+                    address: String::new(),
+                },
+            )]),
+            unavailable_keys: HashSet::new(),
+            added_devices_by_site_id: Vec::new(),
+        };
+        let fail_site_res = runner
+            .site_id_of(&mut sites_fail, &dev, pid, &root_props, &mut cleanup_state)
+            .await
+            .map_err(|_| "site_id_of stopped")?;
+        assert!(fail_site_res.is_none());
+        assert!(sites_fail
+            .unavailable_keys
+            .contains(&to_name_key(&huge_site)));
+
         Ok(())
     }
 }
