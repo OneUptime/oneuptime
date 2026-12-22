@@ -195,6 +195,71 @@ impl LinkedRecords {
         Ok(holds_any_of(props, &project_id, granular))
     }
 
+    /// Whether `props` may read or reset the webhook secret key of `runbook` in `project`
+    /// (Node's `RunbookTriggerAccess.assertMayManageWebhook`):
+    /// - Read-only credentials are always refused.
+    /// - Root and master admin are allowed.
+    /// - Otherwise, the caller must be permitted to update `Runbook.isWebhookEnabled` on this
+    ///   specific runbook (honoring table/column update permissions, Read-for-Write, label
+    ///   grants/blocks, and `Owned` scope via `RunbookOwnerUser`/`RunbookOwnerTeam`), AND their
+    ///   run grant must reach this runbook (`RunbookTriggerAccess.assertMayRunTriggersOf` ->
+    ///   `RunbookRunAccess.assertMayStart`).
+    pub(crate) async fn check_may_manage_webhook(
+        &self,
+        project: Uuid,
+        runbook: Uuid,
+        props: &InteractionProps,
+    ) -> Result<bool, DbError> {
+        if props.is_read_only_credential {
+            return Ok(false);
+        }
+        if props.is_master_admin || props.is_root {
+            return Ok(true);
+        }
+        let runbooks = find_table("Runbook")
+            .ok_or_else(|| DbError::Database("No table is named Runbook.".to_string()))?;
+        let scoped_props = InteractionProps {
+            tenant_id: Some(project.to_string()),
+            ..props.clone()
+        };
+        let id_query = Map::from_iter([
+            ("_id".to_string(), Value::String(runbook.to_string())),
+            ("projectId".to_string(), Value::String(project.to_string())),
+        ]);
+        let switch_on = Map::from_iter([("isWebhookEnabled".to_string(), Value::Bool(true))]);
+        match self
+            .0
+            .rbac()
+            .check_update_permission(runbooks, &id_query, &switch_on, &scoped_props)
+        {
+            Ok(_) => {}
+            Err(DbError::NotAuthorized(_) | DbError::BadData(_) | DbError::NotFound(_)) => {
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
+        }
+        let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+        match self
+            .0
+            .find_one_updatable_by_id(runbooks, runbook, &select, &scoped_props)
+            .await
+        {
+            Ok(Some(_)) => {}
+            Ok(None)
+            | Err(DbError::NotAuthorized(_) | DbError::BadData(_) | DbError::NotFound(_)) => {
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
+        }
+        self.reaches_runbook(
+            project,
+            runbook,
+            &scoped_props,
+            &RUNBOOK_RUN_GRANULAR_PERMISSIONS,
+        )
+        .await
+    }
+
     /// Refuses to move `run` along for somebody whose permission to advance runs does not reach
     /// the private record it is linked to (`assertMayAdvance`).
     pub(crate) async fn check_may_advance(

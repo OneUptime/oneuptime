@@ -4,15 +4,23 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
-    PermissionScope, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserPermission, UserType,
+    PermissionScope, PgService, PgServiceConfig, PlanType, RbacEngine, SqlxPgExecutor,
+    UserPermission, UserType,
 };
 use ou_testkit::TestPgDatabase;
 use ou_workflow::components::BaseModelStore;
-use ou_workflow::principal::{RunAsGrant, RunAsKind, RunPrincipal, StepWrite};
-use ou_workflow::types::WorkflowRunAs;
-use ou_workflow::PgBaseModelStore;
+use ou_workflow::principal::{RunAsAudit, RunAsGrant, RunAsKind, RunPrincipal, StepWrite};
+use ou_workflow::types::{
+    ExecuteWorkflowRequest, WorkflowDefinition, WorkflowEdge, WorkflowGraph, WorkflowNode,
+    WorkflowRunAs, WorkflowStatus,
+};
+use ou_workflow::{
+    InMemoryWorkflowQueue, PgBaseModelStore, PgWorkflowStore, WorkflowEngine, WorkflowQueue,
+    WorkflowStore,
+};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -673,4 +681,554 @@ fn a_run_is_refused_the_writes_node_refuses_workflows() {
         .unwrap_or_default()
         .starts_with("This workflow runs as Project Owner,"));
     assert_eq!(RunPrincipal::default().grant(), Ok(RunAsGrant::default()));
+}
+
+#[test]
+fn run_as_audit_matches_node_workflow_principal_contract() {
+    let default_grant = RunAsGrant::default();
+    assert_eq!(
+        default_grant.audit(),
+        RunAsAudit {
+            run_as: "Default".to_string(),
+            custom_role_name: None,
+            given_by_user_id: None,
+            given_by_api_key_id: None,
+            given_by_name: None,
+        }
+    );
+
+    let owner_by_user = RunAsGrant {
+        run_as: RunAsKind::ProjectOwner,
+        custom_role_name: Some("ignored-for-owner".to_string()),
+        given_by_user_id: Some("user-1".to_string()),
+        given_by_api_key_id: None,
+        given_by_name: Some("Alice".to_string()),
+        ..RunAsGrant::default()
+    };
+    assert_eq!(
+        owner_by_user.audit(),
+        RunAsAudit {
+            run_as: "ProjectOwner".to_string(),
+            custom_role_name: None,
+            given_by_user_id: Some("user-1".to_string()),
+            given_by_api_key_id: None,
+            given_by_name: Some("Alice".to_string()),
+        }
+    );
+
+    let role_by_api_key = RunAsGrant {
+        run_as: RunAsKind::CustomRole,
+        custom_role_name: Some("Incident Triage".to_string()),
+        given_by_user_id: Some("user-ignored".to_string()),
+        given_by_api_key_id: Some("key-9".to_string()),
+        given_by_name: Some("Deploy Key".to_string()),
+        ..RunAsGrant::default()
+    };
+    assert_eq!(
+        role_by_api_key.audit(),
+        RunAsAudit {
+            run_as: "CustomRole".to_string(),
+            custom_role_name: Some("Incident Triage".to_string()),
+            given_by_user_id: None,
+            given_by_api_key_id: Some("key-9".to_string()),
+            given_by_name: Some("Deploy Key".to_string()),
+        }
+    );
+}
+
+fn billing_subscription_plans() -> Vec<SubscriptionPlan> {
+    SubscriptionPlan::from_env([
+        (
+            "SUBSCRIPTION_PLAN_FREE".to_string(),
+            "Free,plan_free_monthly,plan_free_yearly,0,0,1,0".to_string(),
+        ),
+        (
+            "SUBSCRIPTION_PLAN_GROWTH".to_string(),
+            "Growth,plan_growth_monthly,plan_growth_yearly,20,200,2,14".to_string(),
+        ),
+        (
+            "SUBSCRIPTION_PLAN_SCALE".to_string(),
+            "Scale,plan_scale_monthly,plan_scale_yearly,100,1000,3,14".to_string(),
+        ),
+        (
+            "SUBSCRIPTION_PLAN_ENTERPRISE".to_string(),
+            "Enterprise,plan_ent_monthly,plan_ent_yearly,500,5000,4,14".to_string(),
+        ),
+    ])
+}
+
+async fn seed_billed_project(
+    pool: &PgPool,
+    plan_id: Option<&str>,
+    sub_status: Option<&str>,
+    metered_status: Option<&str>,
+) -> Fallible<String> {
+    let id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", version, name, slug, "paymentProviderPlanId",
+           "paymentProviderSubscriptionStatus", "paymentProviderMeteredSubscriptionStatus")
+           VALUES ($1::uuid, 1, 'Cloud Project', $2, $3, $4, $5)"#,
+    )
+    .bind(&id)
+    .bind(format!("cloud-{id}"))
+    .bind(plan_id)
+    .bind(sub_status)
+    .bind(metered_status)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn seed_create_step_workflow(
+    pool: &PgPool,
+    project_id: &str,
+    component_id: &str,
+    model_payload: Value,
+) -> Fallible<String> {
+    let wf_id = Uuid::new_v4().to_string();
+    let graph = json!({
+        "nodes": [
+            {
+                "id": "trigger-1",
+                "data": {
+                    "id": "trigger-1",
+                    "metadataId": "manual",
+                    "componentType": "Trigger",
+                    "nodeType": "Node",
+                    "arguments": {}
+                }
+            },
+            {
+                "id": "create-1",
+                "data": {
+                    "id": "create-1",
+                    "metadataId": component_id,
+                    "componentType": "Component",
+                    "nodeType": "Node",
+                    "arguments": {
+                        "json": model_payload
+                    }
+                }
+            }
+        ],
+        "edges": [
+            {
+                "source": "trigger-1",
+                "sourceHandle": "out",
+                "target": "create-1",
+                "targetHandle": "in"
+            }
+        ]
+    });
+    sqlx::query(
+        r#"INSERT INTO "Workflow"
+           ("_id", version, "projectId", name, slug, "isEnabled", "isArchived",
+            "triggerId", "triggerArguments", graph)
+           VALUES ($1::uuid, 1, $2::uuid, 'Billing WF', $3, true, false,
+                   'manual', '{}'::jsonb, $4)"#,
+    )
+    .bind(&wf_id)
+    .bind(project_id)
+    .bind(format!("billing-wf-{wf_id}"))
+    .bind(sqlx::types::Json(graph))
+    .execute(pool)
+    .await?;
+    Ok(wf_id)
+}
+
+async fn run_workflow_once(
+    engine: &WorkflowEngine,
+    wf_id: &str,
+) -> Fallible<ou_workflow::WorkflowLogRecord> {
+    Ok(engine
+        .execute(ExecuteWorkflowRequest {
+            workflow_id: wf_id.to_string(),
+            workflow_log_id: None,
+            data: json!({}),
+            is_test_run: false,
+            is_dry_run: false,
+            call_chain: Vec::new(),
+            run_only_component_id: None,
+            pinned_step_outputs: Default::default(),
+            resume_state: None,
+            started_by_user_id: None,
+            caller_run_as: None,
+            timeout_ms: None,
+            fail_on_unresolved_references: false,
+        })
+        .await?)
+}
+
+async fn seed_incident_prereqs(pool: &PgPool, project: &str) -> Fallible<(String, String)> {
+    let state_id = Uuid::new_v4().to_string();
+    let severity_id = Uuid::new_v4().to_string();
+    for (table, id) in [
+        ("IncidentState", &state_id),
+        ("IncidentSeverity", &severity_id),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO \"{table}\" (\"_id\", version, \"projectId\", name, slug, color, \"order\") \
+             VALUES ($1::uuid, 1, $2::uuid, 'x', $3, '#000000', 1)"
+        )))
+        .bind(id)
+        .bind(project)
+        .bind(format!("x-{id}"))
+        .execute(pool)
+        .await?;
+    }
+    Ok((state_id, severity_id))
+}
+
+/// Regression test for #16367 (`R2-T7-02`): under `BILLING_ENABLED=true`, `resolve_run_principal`
+/// populates `plan`, `is_subscription_unpaid`, and `run_as_audit` on `RunPrincipal` (both when
+/// `PgWorkflowStore` has `AuthResolver` attached and when running in the background worker without
+/// `AuthResolver`).
+#[tokio::test]
+async fn workflow_execution_populates_billing_plan_unpaid_flag_and_run_as_audit() -> TestResult {
+    let Some((_database, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let plans = billing_subscription_plans();
+    let config = PgServiceConfig {
+        encryption_secret: concat!("billing-wf-", "secret").to_string(),
+        rbac: RbacEngine::new().with_billing_enabled(true),
+        ..PgServiceConfig::default()
+    };
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        config,
+    ));
+    let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings {
+            encryption_secret: Some(concat!("billing-wf-", "secret").to_string()),
+            previous_encryption_secret: None,
+            billing_enabled: true,
+            subscription_plans: plans.clone(),
+            mcp_oauth_enabled: false,
+            enterprise_edition: true,
+        },
+        concat!("billing-wf-", "signing").to_string(),
+    ));
+
+    let make_engine = |with_resolver: bool| -> WorkflowEngine {
+        let mut wf_store = PgWorkflowStore::new(
+            pool.clone(),
+            Arc::clone(&service),
+            concat!("billing-wf-", "secret"),
+            None,
+        );
+        if with_resolver {
+            wf_store = wf_store.with_auth_resolver(Arc::clone(&resolver));
+        } else {
+            wf_store = wf_store.with_subscription_plans(plans.clone());
+        }
+        let mut engine = WorkflowEngine::in_memory(
+            Arc::new(wf_store) as Arc<dyn WorkflowStore>,
+            Arc::new(InMemoryWorkflowQueue::default()) as Arc<dyn WorkflowQueue>,
+        );
+        engine.model_store = Arc::new(PgBaseModelStore::new(pool.clone(), Arc::clone(&service)))
+            as Arc<dyn BaseModelStore>;
+        engine
+    };
+
+    // Exercise both API-backed (with AuthResolver) and worker-backed (without AuthResolver) stores.
+    for with_resolver in [true, false] {
+        let engine = make_engine(with_resolver);
+
+        // 1. Scale-plan active project: Scale-gated `MonitorGroup` create succeeds.
+        let scale_project =
+            seed_billed_project(&pool, Some("plan_scale_monthly"), Some("active"), None).await?;
+        let scale_wf = seed_create_step_workflow(
+            &pool,
+            &scale_project,
+            "monitor-group-create-one",
+            json!({ "name": "Prod Monitors" }),
+        )
+        .await?;
+        let scale_log = run_workflow_once(&engine, &scale_wf).await?;
+        assert_eq!(
+            scale_log.workflow_status,
+            WorkflowStatus::Success,
+            "Scale project workflow must succeed on Scale-gated MonitorGroup (with_resolver={with_resolver}): {}",
+            scale_log.logs
+        );
+        let group_count: i64 = sqlx::query_scalar(
+            r#"SELECT count(*) FROM "MonitorGroup" WHERE "projectId" = $1::uuid"#,
+        )
+        .bind(&scale_project)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(group_count, 1);
+
+        // 2. Free-plan active project: denied on Scale-gated `MonitorGroup`, allowed on Free `Label`.
+        let free_project =
+            seed_billed_project(&pool, Some("plan_free_monthly"), Some("active"), None).await?;
+        let free_paid_wf = seed_create_step_workflow(
+            &pool,
+            &free_project,
+            "monitor-group-create-one",
+            json!({ "name": "Should Fail" }),
+        )
+        .await?;
+        let free_paid_log = run_workflow_once(&engine, &free_paid_wf).await?;
+        assert_eq!(
+            free_paid_log.workflow_status,
+            WorkflowStatus::Error,
+            "Free project workflow must be denied on Scale-gated MonitorGroup (with_resolver={with_resolver})"
+        );
+        assert!(
+            free_paid_log.logs.contains("Scale"),
+            "expected Scale plan refusal in logs, got: {}",
+            free_paid_log.logs
+        );
+        let denied_groups: i64 = sqlx::query_scalar(
+            r#"SELECT count(*) FROM "MonitorGroup" WHERE "projectId" = $1::uuid"#,
+        )
+        .bind(&free_project)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(denied_groups, 0);
+
+        let (free_state, free_severity) = seed_incident_prereqs(&pool, &free_project).await?;
+        let free_incident_wf = seed_create_step_workflow(
+            &pool,
+            &free_project,
+            "incident-create-one",
+            json!({
+                "title": "Free Active Incident",
+                "currentIncidentStateId": free_state,
+                "incidentSeverityId": free_severity,
+            }),
+        )
+        .await?;
+        let free_incident_log = run_workflow_once(&engine, &free_incident_wf).await?;
+        assert_eq!(
+            free_incident_log.workflow_status,
+            WorkflowStatus::Success,
+            "Free active project must succeed on Free Incident table: {}",
+            free_incident_log.logs
+        );
+        let free_incidents: i64 =
+            sqlx::query_scalar(r#"SELECT count(*) FROM "Incident" WHERE "projectId" = $1::uuid"#)
+                .bind(&free_project)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(free_incidents, 1);
+
+        // 3. Unpaid subscription (both primary and metered): refused even on Free-plan `Incident`.
+        for (sub_status, metered_status) in
+            [(Some("unpaid"), None), (Some("active"), Some("unpaid"))]
+        {
+            let unpaid_project =
+                seed_billed_project(&pool, Some("plan_free_monthly"), sub_status, metered_status)
+                    .await?;
+            let (unpaid_state, unpaid_severity) =
+                seed_incident_prereqs(&pool, &unpaid_project).await?;
+            let unpaid_wf = seed_create_step_workflow(
+                &pool,
+                &unpaid_project,
+                "incident-create-one",
+                json!({
+                    "title": "Frozen Incident",
+                    "currentIncidentStateId": unpaid_state,
+                    "incidentSeverityId": unpaid_severity,
+                }),
+            )
+            .await?;
+            let unpaid_log = run_workflow_once(&engine, &unpaid_wf).await?;
+            assert_eq!(
+                unpaid_log.workflow_status,
+                WorkflowStatus::Error,
+                "unpaid subscription must refuse Free-plan Incident write (with_resolver={with_resolver}, sub={sub_status:?}, metered={metered_status:?})"
+            );
+            assert!(
+                unpaid_log.logs.to_lowercase().contains("unpaid"),
+                "expected unpaid-subscription refusal in logs, got: {}",
+                unpaid_log.logs
+            );
+            let frozen_incidents: i64 = sqlx::query_scalar(
+                r#"SELECT count(*) FROM "Incident" WHERE "projectId" = $1::uuid"#,
+            )
+            .bind(&unpaid_project)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(frozen_incidents, 0);
+        }
+
+        // 4. Missing or invalid plan ID under BILLING_ENABLED=true fails closed before steps run.
+        for bad_plan in [None, Some("plan_unknown_id")] {
+            let unconfigured = seed_billed_project(&pool, bad_plan, Some("active"), None).await?;
+            let (state_id, severity_id) = seed_incident_prereqs(&pool, &unconfigured).await?;
+            let bad_wf = seed_create_step_workflow(
+                &pool,
+                &unconfigured,
+                "incident-create-one",
+                json!({
+                    "title": "Unconfigured Plan Incident",
+                    "currentIncidentStateId": state_id,
+                    "incidentSeverityId": severity_id,
+                }),
+            )
+            .await?;
+            let bad_log = run_workflow_once(&engine, &bad_wf).await?;
+            assert_eq!(
+                bad_log.workflow_status,
+                WorkflowStatus::Error,
+                "missing/invalid plan ({bad_plan:?}) must fail closed when billing is enabled"
+            );
+            let created: i64 = sqlx::query_scalar(
+                r#"SELECT count(*) FROM "Incident" WHERE "projectId" = $1::uuid"#,
+            )
+            .bind(&unconfigured)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(created, 0);
+        }
+    }
+
+    Ok(())
+}
+
+/// Captures the `RunPrincipal` handed to `BaseModelStore::create_one` during a live workflow run.
+#[derive(Debug, Default)]
+struct CapturingModelStore(parking_lot::Mutex<Option<RunPrincipal>>);
+
+#[async_trait::async_trait]
+impl BaseModelStore for CapturingModelStore {
+    async fn is_private_record(&self, _table_name: &str, _record_id: &str) -> bool {
+        false
+    }
+
+    async fn create_one(
+        &self,
+        _table_name: &str,
+        principal: &RunPrincipal,
+        data: Map<String, Value>,
+    ) -> Result<Value, ou_workflow::WorkflowError> {
+        *self.0.lock() = Some(principal.clone());
+        let mut created = data;
+        created.insert("_id".to_string(), json!(Uuid::new_v4().to_string()));
+        Ok(Value::Object(created))
+    }
+
+    async fn update_many(
+        &self,
+        _table_name: &str,
+        _principal: &RunPrincipal,
+        _query: &Map<String, Value>,
+        _data: &Map<String, Value>,
+        _limit: usize,
+    ) -> Result<Vec<Value>, ou_workflow::WorkflowError> {
+        Ok(Vec::new())
+    }
+
+    async fn delete_many(
+        &self,
+        _table_name: &str,
+        _principal: &RunPrincipal,
+        _query: &Map<String, Value>,
+        _limit: usize,
+    ) -> Result<usize, ou_workflow::WorkflowError> {
+        Ok(0)
+    }
+
+    async fn find_many(
+        &self,
+        _table_name: &str,
+        _principal: &RunPrincipal,
+        _query: &Map<String, Value>,
+        _limit: usize,
+    ) -> Result<Vec<Value>, ou_workflow::WorkflowError> {
+        Ok(Vec::new())
+    }
+}
+
+/// Regression test for #16367 (`R2-T7-02`): live `WorkflowEngine::execute` populates `plan`,
+/// `is_subscription_unpaid`, and `run_as_audit` on the `RunPrincipal` passed to BaseModel steps.
+#[tokio::test]
+async fn workflow_engine_passes_plan_unpaid_and_run_as_audit_to_model_store() -> TestResult {
+    let captured = Arc::new(CapturingModelStore::default());
+    let mem_store = Arc::new(ou_workflow::InMemoryWorkflowStore::default());
+    let proj_id = Uuid::new_v4().to_string();
+    let wf_id = Uuid::new_v4().to_string();
+    mem_store.set_project_plan(
+        &proj_id,
+        ou_base_api::ProjectPlan {
+            plan: PlanType::Enterprise,
+            is_subscription_unpaid: false,
+        },
+    );
+    mem_store.upsert_workflow(WorkflowDefinition {
+        id: wf_id.clone(),
+        project_id: proj_id.clone(),
+        name: "Audit Check WF".to_string(),
+        is_enabled: true,
+        is_archived: false,
+        trigger_id: Some("manual".to_string()),
+        trigger_arguments: Map::new(),
+        webhook_secret_key: None,
+        webhook_signing_secret: None,
+        incoming_email_secret_key: None,
+        run_as: WorkflowRunAs::ProjectOwner,
+        graph: WorkflowGraph {
+            nodes: vec![
+                WorkflowNode {
+                    id: "t1".to_string(),
+                    component_id: "manual".to_string(),
+                    arguments: Map::new(),
+                    is_trigger: true,
+                    title: None,
+                },
+                WorkflowNode {
+                    id: "c1".to_string(),
+                    component_id: "label-create-one".to_string(),
+                    arguments: Map::from_iter([(
+                        "json".to_string(),
+                        json!({ "name": "Captured" }),
+                    )]),
+                    is_trigger: false,
+                    title: None,
+                },
+            ],
+            edges: vec![WorkflowEdge {
+                source_node_id: "t1".to_string(),
+                source_port_id: "out".to_string(),
+                target_node_id: "c1".to_string(),
+            }],
+        },
+    });
+    let mut mem_engine = WorkflowEngine::in_memory(
+        Arc::clone(&mem_store) as Arc<dyn WorkflowStore>,
+        Arc::new(InMemoryWorkflowQueue::default()) as Arc<dyn WorkflowQueue>,
+    );
+    mem_engine.model_store = Arc::clone(&captured) as Arc<dyn BaseModelStore>;
+    let log = run_workflow_once(&mem_engine, &wf_id).await?;
+    assert_eq!(log.workflow_status, WorkflowStatus::Success, "{}", log.logs);
+    let seen = captured
+        .0
+        .lock()
+        .clone()
+        .ok_or("expected RunPrincipal to be captured")?;
+    assert_eq!(seen.plan, Some(PlanType::Enterprise));
+    assert!(!seen.is_subscription_unpaid);
+    assert_eq!(
+        seen.run_as_audit(),
+        RunAsAudit {
+            run_as: "ProjectOwner".to_string(),
+            custom_role_name: None,
+            given_by_user_id: None,
+            given_by_api_key_id: None,
+            given_by_name: None,
+        }
+    );
+    assert_eq!(
+        RunPrincipal::default().run_as_audit(),
+        RunAsAudit {
+            run_as: "Default".to_string(),
+            ..RunAsAudit::default()
+        }
+    );
+
+    Ok(())
 }

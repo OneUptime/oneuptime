@@ -10,8 +10,10 @@ use axum::Router;
 use http_body_util::BodyExt as _;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{PgAuthResolver, PgAuthSettings};
+use ou_db_pg::RecordingAuditEmitter;
 use ou_runbook::{
-    build_router, PgRunbookStore, RunbookExecutionEngine, RunbookJobExecutor, RunbookServerState,
+    build_router, generate_webhook_secret_key, is_webhook_secret_key_shape, PgRunbookStore,
+    RunbookExecutionEngine, RunbookJobExecutor, RunbookServerState,
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -25,6 +27,7 @@ const SECRET: &str = concat!("runs-", "of-", "labelled-", "runbooks");
 const RUN_REFUSED: &str = "You do not have permission to start runbook executions in this project.";
 const ADVANCE_REFUSED: &str =
     "You do not have permission to change runbook executions in this project.";
+const WEBHOOK_URL_REFUSED: &str = "You do not have permission to see or reset this runbook's webhook URL. It starts runs of the runbook, so it is shown only to people who may edit the runbook and run it.";
 
 /// A row of `table` holding `columns`, written as the database holds it: its id.
 async fn row(pool: &PgPool, table: &str, columns: Value) -> TestResult<Uuid> {
@@ -284,5 +287,493 @@ async fn a_runbook_is_run_and_moved_along_by_those_whose_grant_reaches_it() -> T
             .fetch_one(&pool)
             .await?;
     assert_ne!(left_in, "Cancelled");
+    Ok(())
+}
+
+/// A team grant specifying explicit scope (`"All"` or `"Owned"`).
+struct ScopedGrant<'a> {
+    permission: &'a str,
+    is_block: bool,
+    labels: &'a [Uuid],
+    scope: &'a str,
+}
+
+/// A signed-in member with explicit team/user IDs and scoped grants.
+async fn member_with_ids(
+    pool: &PgPool,
+    project: Uuid,
+    grants: &[ScopedGrant<'_>],
+) -> TestResult<(Uuid, Uuid, String)> {
+    let name = Uuid::new_v4().to_string();
+    let email = format!("{name}@example.com");
+    let team = row(
+        pool,
+        "Team",
+        json!({ "projectId": project, "name": name, "slug": name }),
+    )
+    .await?;
+    let user = row(
+        pool,
+        "User",
+        json!({ "name": "Someone", "email": email, "slug": name, "isMasterAdmin": false }),
+    )
+    .await?;
+    row(
+        pool,
+        "TeamMember",
+        json!({
+            "projectId": project,
+            "teamId": team,
+            "userId": user,
+            "hasAcceptedInvitation": true,
+        }),
+    )
+    .await?;
+    for grant in grants {
+        let permission = row(
+            pool,
+            "TeamPermission",
+            json!({
+                "projectId": project,
+                "teamId": team,
+                "permission": grant.permission,
+                "isBlockPermission": grant.is_block,
+                "scope": grant.scope,
+            }),
+        )
+        .await?;
+        for label in grant.labels {
+            sqlx::query(
+                r#"INSERT INTO "TeamPermissionLabel" ("teamPermissionId", "labelId") VALUES ($1, $2)"#,
+            )
+            .bind(permission)
+            .bind(label)
+            .execute(pool)
+            .await?;
+        }
+    }
+    let now = chrono::Utc::now();
+    let session = row(
+        pool,
+        "UserSession",
+        json!({
+            "userId": user,
+            "refreshToken": name,
+            "isRevoked": false,
+            "refreshTokenExpiresAt": (now + chrono::Duration::days(1)).to_rfc3339(),
+        }),
+    )
+    .await?;
+    let token = sign_session_token(
+        SECRET,
+        &SessionTokenFields {
+            user_id: user.to_string(),
+            email,
+            name: "Someone".to_string(),
+            timezone: None,
+            is_master_admin: false,
+            is_global_login: true,
+            session_id: session.to_string(),
+            signed_in_at_ms: None,
+            last_active_at_ms: None,
+        },
+        now.timestamp() - 1,
+        900,
+    );
+    Ok((user, team, token))
+}
+
+async fn webhook_runbook(
+    pool: &PgPool,
+    project: Uuid,
+    name: &str,
+    label: Uuid,
+    secret_key: Option<&str>,
+) -> TestResult<Uuid> {
+    let step = json!({ "id": "check", "name": "Check", "stepType": "Manual", "order": 1 });
+    let rb = row(
+        pool,
+        "Runbook",
+        json!({
+            "projectId": project,
+            "name": name,
+            "slug": name,
+            "isEnabled": true,
+            "isWebhookEnabled": true,
+            "webhookSecretKey": secret_key,
+            "steps": [step],
+        }),
+    )
+    .await?;
+    sqlx::query(r#"INSERT INTO "RunbookLabel" ("runbookId", "labelId") VALUES ($1, $2)"#)
+        .bind(rb)
+        .bind(label)
+        .execute(pool)
+        .await?;
+    Ok(rb)
+}
+
+async fn stored_webhook_secret(pool: &PgPool, runbook_id: Uuid) -> TestResult<Option<String>> {
+    Ok(
+        sqlx::query_scalar(r#"SELECT "webhookSecretKey" FROM "Runbook" WHERE "_id" = $1"#)
+            .bind(runbook_id)
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
+#[tokio::test]
+async fn webhook_secret_routes_enforce_label_owner_block_rbac_and_audit_reset() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (engine, _queue) = RunbookExecutionEngine::in_memory();
+    let engine = Arc::new(engine);
+    let resolver = PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings {
+            encryption_secret: Some(SECRET.to_string()),
+            previous_encryption_secret: None,
+            billing_enabled: false,
+            subscription_plans: Vec::new(),
+            mcp_oauth_enabled: false,
+            enterprise_edition: false,
+        },
+        SECRET.to_string(),
+    );
+    let store = Arc::new(PgRunbookStore::new(pool.clone()));
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let state = RunbookServerState::new(engine)
+        .with_pg_store(store)
+        .with_auth_resolver(Arc::new(resolver))
+        .with_audit_emitter(audit.clone());
+    let app = build_router(Arc::new(state));
+
+    let project = row(&pool, "Project", json!({ "name": "Acme", "slug": "acme" })).await?;
+    let mk_label = |name: &str| json!({ "projectId": project, "name": name, "slug": name, "color": "#000000" });
+    let staging = row(&pool, "Label", mk_label("staging")).await?;
+    let production = row(&pool, "Label", mk_label("production")).await?;
+
+    let initial_staging_key = generate_webhook_secret_key();
+    let initial_prod_key = generate_webhook_secret_key();
+    let rb_staging = webhook_runbook(
+        &pool,
+        project,
+        "deploy-staging",
+        staging,
+        Some(&initial_staging_key),
+    )
+    .await?;
+    let rb_prod = webhook_runbook(
+        &pool,
+        project,
+        "deploy-prod",
+        production,
+        Some(&initial_prod_key),
+    )
+    .await?;
+    let rb_prod_unseeded =
+        webhook_runbook(&pool, project, "deploy-prod-unseeded", production, None).await?;
+
+    // 1. Staging-scoped editor + granular CreateRunbookExecution:
+    //    must be denied reading AND rotating the Production runbook's webhookSecretKey,
+    //    while allowed on the Staging runbook (with AuditLog emitted on reset only).
+    let (staging_user, _staging_team, staging_token) = member_with_ids(
+        &pool,
+        project,
+        &[
+            ScopedGrant {
+                permission: "EditRunbook",
+                is_block: false,
+                labels: &[staging],
+                scope: "All",
+            },
+            ScopedGrant {
+                permission: "ReadRunbook",
+                is_block: false,
+                labels: &[staging],
+                scope: "All",
+            },
+            ScopedGrant {
+                permission: "CreateRunbookExecution",
+                is_block: false,
+                labels: &[],
+                scope: "All",
+            },
+        ],
+    )
+    .await?;
+
+    for path in [
+        format!("webhook-secret/{rb_prod}"),
+        format!("webhook-secret/{rb_prod}/reset"),
+    ] {
+        let (status, body) = ask(&app, project, &staging_token, &path).await?;
+        assert_eq!(
+            (status, message(&body)),
+            (StatusCode::UNPROCESSABLE_ENTITY, WEBHOOK_URL_REFUSED),
+            "staging member must be denied on prod runbook ({path})"
+        );
+    }
+    assert_eq!(
+        stored_webhook_secret(&pool, rb_prod).await?.as_deref(),
+        Some(initial_prod_key.as_str()),
+        "denied reset must not mutate prod webhookSecretKey"
+    );
+    assert!(
+        audit.updates().is_empty(),
+        "denied reset must not emit an AuditLog update"
+    );
+
+    let (status, body) = ask(
+        &app,
+        project,
+        &staging_token,
+        &format!("webhook-secret/{rb_staging}"),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["secretKey"], json!(initial_staging_key));
+    assert!(
+        audit.updates().is_empty(),
+        "reading webhook secret must not write an AuditLog update"
+    );
+
+    let (status, body) = ask(
+        &app,
+        project,
+        &staging_token,
+        &format!("webhook-secret/{rb_staging}/reset"),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rotated_staging_key = body["secretKey"]
+        .as_str()
+        .ok_or("missing rotated secretKey")?;
+    assert!(is_webhook_secret_key_shape(rotated_staging_key));
+    assert_ne!(rotated_staging_key, initial_staging_key);
+    assert_eq!(
+        stored_webhook_secret(&pool, rb_staging).await?.as_deref(),
+        Some(rotated_staging_key)
+    );
+
+    let updates = audit.updates();
+    assert_eq!(updates.len(), 1);
+    let update = &updates[0];
+    assert_eq!(update.event.table_name, "Runbook");
+    assert_eq!(update.event.operation, "update");
+    assert_eq!(update.event.record_id, rb_staging.to_string());
+    assert_eq!(
+        update.event.tenant_id.as_deref(),
+        Some(project.to_string().as_str())
+    );
+    assert_eq!(
+        update.event.user_id.as_deref(),
+        Some(staging_user.to_string().as_str())
+    );
+    assert_eq!(update.event.actor_type, "User");
+    assert_eq!(update.include_columns, vec!["webhookSecretKey".to_string()]);
+    assert_eq!(update.before.get("name"), Some(&json!("deploy-staging")));
+    assert_eq!(update.after.get("name"), Some(&json!("deploy-staging")));
+    assert_ne!(
+        update.before.get("webhookSecretKey"),
+        update.after.get("webhookSecretKey")
+    );
+    assert!(
+        update.before.get("webhookSecretKey") != Some(&Value::Null),
+        "previously set secret should record non-null redacted before marker"
+    );
+    let serialized_audit = format!("{:?}", update);
+    assert!(!serialized_audit.contains(&initial_staging_key));
+    assert!(!serialized_audit.contains(rotated_staging_key));
+
+    // 2. Project-wide RunbookAdmin with a label block on Production: denied on prod, allowed on staging.
+    let (_, _, blocked_prod_token) = member_with_ids(
+        &pool,
+        project,
+        &[
+            ScopedGrant {
+                permission: "RunbookAdmin",
+                is_block: false,
+                labels: &[],
+                scope: "All",
+            },
+            ScopedGrant {
+                permission: "RunbookAdmin",
+                is_block: true,
+                labels: &[production],
+                scope: "All",
+            },
+        ],
+    )
+    .await?;
+    for path in [
+        format!("webhook-secret/{rb_prod}"),
+        format!("webhook-secret/{rb_prod}/reset"),
+    ] {
+        let (status, body) = ask(&app, project, &blocked_prod_token, &path).await?;
+        assert_eq!(
+            (status, message(&body)),
+            (StatusCode::UNPROCESSABLE_ENTITY, WEBHOOK_URL_REFUSED),
+            "label-blocked RunbookAdmin must be denied on prod ({path})"
+        );
+    }
+    let (status, body) = ask(
+        &app,
+        project,
+        &blocked_prod_token,
+        &format!("webhook-secret/{rb_staging}"),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // 3. Project-wide editor who may only RUN Staging runbooks (RunbookMember on staging):
+    //    denied on Production because run grant does not reach Production.
+    let (_, _, staging_runner_token) = member_with_ids(
+        &pool,
+        project,
+        &[
+            ScopedGrant {
+                permission: "EditRunbook",
+                is_block: false,
+                labels: &[],
+                scope: "All",
+            },
+            ScopedGrant {
+                permission: "ReadRunbook",
+                is_block: false,
+                labels: &[],
+                scope: "All",
+            },
+            ScopedGrant {
+                permission: "RunbookMember",
+                is_block: false,
+                labels: &[staging],
+                scope: "All",
+            },
+        ],
+    )
+    .await?;
+    for path in [
+        format!("webhook-secret/{rb_prod}"),
+        format!("webhook-secret/{rb_prod}/reset"),
+    ] {
+        let (status, body) = ask(&app, project, &staging_runner_token, &path).await?;
+        assert_eq!(
+            (status, message(&body)),
+            (StatusCode::UNPROCESSABLE_ENTITY, WEBHOOK_URL_REFUSED),
+            "editor with staging-only run grant must be denied on prod ({path})"
+        );
+    }
+    let (status, _) = ask(
+        &app,
+        project,
+        &staging_runner_token,
+        &format!("webhook-secret/{rb_staging}"),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+
+    // 4. EditRunbook + CreateRunbookExecution WITHOUT ReadRunbook (Read-for-Write): denied.
+    let (_, _, no_read_token) = member_with_ids(
+        &pool,
+        project,
+        &[
+            ScopedGrant {
+                permission: "EditRunbook",
+                is_block: false,
+                labels: &[],
+                scope: "All",
+            },
+            ScopedGrant {
+                permission: "CreateRunbookExecution",
+                is_block: false,
+                labels: &[],
+                scope: "All",
+            },
+        ],
+    )
+    .await?;
+    for path in [
+        format!("webhook-secret/{rb_prod}"),
+        format!("webhook-secret/{rb_prod}/reset"),
+    ] {
+        let (status, body) = ask(&app, project, &no_read_token, &path).await?;
+        assert_eq!(
+            (status, message(&body)),
+            (StatusCode::UNPROCESSABLE_ENTITY, WEBHOOK_URL_REFUSED),
+            "caller without ReadRunbook must be denied ({path})"
+        );
+    }
+
+    // 5. Owned-scoped RunbookAdmin: denied until named owner via RunbookOwnerUser / RunbookOwnerTeam.
+    let (owned_user, owned_team, owned_token) = member_with_ids(
+        &pool,
+        project,
+        &[ScopedGrant {
+            permission: "RunbookAdmin",
+            is_block: false,
+            labels: &[],
+            scope: "Owned",
+        }],
+    )
+    .await?;
+    for path in [
+        format!("webhook-secret/{rb_prod}"),
+        format!("webhook-secret/{rb_prod}/reset"),
+        format!("webhook-secret/{rb_prod_unseeded}/reset"),
+    ] {
+        let (status, body) = ask(&app, project, &owned_token, &path).await?;
+        assert_eq!(
+            (status, message(&body)),
+            (StatusCode::UNPROCESSABLE_ENTITY, WEBHOOK_URL_REFUSED),
+            "Owned-scoped member must be denied before ownership ({path})"
+        );
+    }
+
+    // Grant user ownership on rb_prod and team ownership on rb_prod_unseeded.
+    row(
+        &pool,
+        "RunbookOwnerUser",
+        json!({ "projectId": project, "runbookId": rb_prod, "userId": owned_user }),
+    )
+    .await?;
+    row(
+        &pool,
+        "RunbookOwnerTeam",
+        json!({ "projectId": project, "runbookId": rb_prod_unseeded, "teamId": owned_team }),
+    )
+    .await?;
+
+    let (status, body) = ask(
+        &app,
+        project,
+        &owned_token,
+        &format!("webhook-secret/{rb_prod}"),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["secretKey"], json!(initial_prod_key));
+
+    let (status, body) = ask(
+        &app,
+        project,
+        &owned_token,
+        &format!("webhook-secret/{rb_prod_unseeded}/reset"),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let created_key = body["secretKey"].as_str().ok_or("missing created key")?;
+    assert!(is_webhook_secret_key_shape(created_key));
+
+    // Verify AuditLog entry for rotating a runbook that previously had no key records Null -> redacted.
+    let updates = audit.updates();
+    assert_eq!(updates.len(), 2);
+    let second = &updates[1];
+    assert_eq!(second.event.record_id, rb_prod_unseeded.to_string());
+    assert_eq!(second.before.get("webhookSecretKey"), Some(&Value::Null));
+    assert!(second.after.get("webhookSecretKey") != Some(&Value::Null));
+    assert!(!format!("{:?}", second).contains(created_key));
+
     Ok(())
 }

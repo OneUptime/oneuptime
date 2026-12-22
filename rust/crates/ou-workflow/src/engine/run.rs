@@ -434,30 +434,57 @@ impl<'a> WorkflowRunState<'a> {
         })
     }
 
-    /// Resolves Run-As authority grant (`WorkflowRunAsAuthority.resolveForRun`).
+    /// Persists an error log when resolving the run's authority or billing plan fails.
+    async fn persist_principal_resolution_error(
+        &mut self,
+        err: &WorkflowError,
+    ) -> Result<(), WorkflowError> {
+        self.raw_logs.push(err.to_string());
+        let all_redaction_texts = combine_redaction_texts(&self.secrets, &self.sensitive_values);
+        let joined_logs = self.raw_logs.join("\n");
+        let redacted_logs = redact_secrets_from_string(&joined_logs, &all_redaction_texts);
+        let capped_logs = cap_workflow_logs_text(&redacted_logs, self.engine.config.max_log_chars);
+        let finished_now = Utc::now();
+        self.log_record.workflow_status = WorkflowStatus::Error;
+        self.log_record.logs = capped_logs;
+        self.log_record.step_trace = std::mem::take(&mut self.step_trace);
+        self.log_record.updated_at = finished_now;
+        self.log_record.resume_data = None;
+        self.log_record.resume_at = None;
+        self.log_record.completed_at = Some(finished_now);
+        self.engine.store.save_log(self.log_record.clone()).await
+    }
+
+    /// Resolves Run-As authority grant (`WorkflowRunAsAuthority.resolveForRun`), run-as audit
+    /// metadata (`WorkflowPrincipal.getRunAsAudit`), and the project's billing plan + unpaid
+    /// subscription standing (`CallerPlan.withPlan`).
     /// On failure, persists the error log and returns `Ok(None)`.
     async fn resolve_run_principal(&mut self) -> Result<Option<RunPrincipal>, WorkflowError> {
         let resolved_grant = match self.engine.store.resolve_run_as_grant(&self.workflow).await {
             Ok(grant) => grant,
             Err(err) => {
-                self.raw_logs.push(err.to_string());
-                let all_redaction_texts =
-                    combine_redaction_texts(&self.secrets, &self.sensitive_values);
-                let joined_logs = self.raw_logs.join("\n");
-                let redacted_logs = redact_secrets_from_string(&joined_logs, &all_redaction_texts);
-                let capped_logs =
-                    cap_workflow_logs_text(&redacted_logs, self.engine.config.max_log_chars);
-                let finished_now = Utc::now();
-                self.log_record.workflow_status = WorkflowStatus::Error;
-                self.log_record.logs = capped_logs;
-                self.log_record.step_trace = std::mem::take(&mut self.step_trace);
-                self.log_record.updated_at = finished_now;
-                self.log_record.resume_data = None;
-                self.log_record.resume_at = None;
-                self.log_record.completed_at = Some(finished_now);
-                self.engine.store.save_log(self.log_record.clone()).await?;
+                self.persist_principal_resolution_error(&err).await?;
                 return Ok(None);
             }
+        };
+
+        let resolved_plan = match self
+            .engine
+            .store
+            .resolve_project_plan(&self.workflow.project_id)
+            .await
+        {
+            Ok(plan) => plan,
+            Err(err) => {
+                self.persist_principal_resolution_error(&err).await?;
+                return Ok(None);
+            }
+        };
+
+        let run_as_audit = resolved_grant.audit();
+        let (plan, is_subscription_unpaid) = match resolved_plan {
+            Some(project_plan) => (Some(project_plan.plan), project_plan.is_subscription_unpaid),
+            None => (None, false),
         };
 
         Ok(Some(RunPrincipal {
@@ -466,7 +493,9 @@ impl<'a> WorkflowRunState<'a> {
             workflow_name: Some(self.workflow.name.clone()),
             run_as: self.workflow.run_as.clone(),
             grant: Some(resolved_grant),
-            ..RunPrincipal::default()
+            run_as_audit: Some(run_as_audit),
+            plan,
+            is_subscription_unpaid,
         }))
     }
 

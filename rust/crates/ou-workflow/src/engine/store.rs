@@ -12,6 +12,7 @@ use crate::types::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_base_api::ProjectPlan;
 use ou_db_pg::InteractionProps;
 use ou_schema_ir::PgTableDescriptor;
 #[cfg(any(test, feature = "testkit"))]
@@ -252,6 +253,16 @@ pub trait WorkflowStore: Send + Sync + Debug {
     /// scheduled (`QueueWorkflow.incrementMonthlyWorkflowRunCount`, `#14693`).
     async fn increment_monthly_workflow_run_count(&self, _project_id: &str) {}
 
+    /// Resolves the project's billing plan and unpaid-subscription status when billing is
+    /// enabled (Node's `CallerPlan.withPlan` -> `ProjectService.getCurrentPlan`).
+    /// Returns `Ok(None)` when billing is disabled or the store has no billing resolver.
+    async fn resolve_project_plan(
+        &self,
+        _project_id: &str,
+    ) -> Result<Option<ProjectPlan>, WorkflowError> {
+        Ok(None)
+    }
+
     /// Resolves the active [`RunAsGrant`] for `workflow` when a run starts or resumes
     /// (`WorkflowRunAsAuthority.resolveForRun`).
     async fn resolve_run_as_grant(
@@ -451,6 +462,7 @@ pub struct InMemoryWorkflowStore {
     schedules: Mutex<BTreeMap<String, Option<String>>>,
     webhook_states: Mutex<BTreeMap<String, WorkflowWebhookState>>,
     blocked_projects: Mutex<BTreeSet<String>>,
+    project_plans: Mutex<BTreeMap<String, ProjectPlan>>,
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -458,6 +470,13 @@ impl InMemoryWorkflowStore {
     /// Registers or updates a workflow definition.
     pub fn upsert_workflow(&self, wf: WorkflowDefinition) {
         self.workflows.lock().insert(wf.id.clone(), wf);
+    }
+
+    /// Configures a billing plan and unpaid-subscription status for `project_id` (for tests).
+    pub fn set_project_plan(&self, project_id: impl Into<String>, plan: ProjectPlan) {
+        self.project_plans
+            .lock()
+            .insert(project_id.into().to_lowercase(), plan);
     }
 
     /// Marks `project_id` as blocked or unblocked (for tests).
@@ -710,6 +729,17 @@ impl WorkflowStore for InMemoryWorkflowStore {
 
     async fn is_project_blocked(&self, project_id: &str) -> Result<bool, WorkflowError> {
         Ok(self.blocked_projects.lock().contains(project_id))
+    }
+
+    async fn resolve_project_plan(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<ProjectPlan>, WorkflowError> {
+        Ok(self
+            .project_plans
+            .lock()
+            .get(&project_id.to_lowercase())
+            .copied())
     }
 
     async fn list_scheduled_workflows(&self) -> Result<Vec<WorkflowDefinition>, WorkflowError> {
