@@ -231,6 +231,11 @@ pub(super) async fn judge_filter_async(
                         }
                         return Ok(no_data_res);
                     }
+                    OverTimeOutcome::Error(err) => {
+                        return Err(NotJudged(format!(
+                            "Over-time series query failed for {check_on_str}: {err}"
+                        )));
+                    }
                 }
             }
             // No series reader attached: Server `Is Online` still judges silence window.

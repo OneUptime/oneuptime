@@ -484,7 +484,7 @@ async fn history_evaluate_over_time_all_modes_no_data_match_history_and_clickhou
         )
         .await;
         assert!(
-            matches!(err_res, OverTimeOutcome::NoData(None)),
+            matches!(err_res, OverTimeOutcome::Error(ref msg) if msg.contains("ch down")),
             "{eot_type} fail: {err_res:?}"
         );
     }
