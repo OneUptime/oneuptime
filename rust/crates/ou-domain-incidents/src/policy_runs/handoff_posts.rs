@@ -544,6 +544,7 @@ async fn post_to_channels(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy_runs::chat_text::NotPagedBecause;
     use chrono::{Duration, TimeZone};
 
     fn now() -> DateTime<Utc> {
@@ -651,6 +652,42 @@ mod tests {
                 ..handoff()
             }),
             vec![(Line::NowOnCall, OnCallNow, None, None)]
+        );
+    }
+
+    #[test]
+    fn say_formats_nobody_on_call_off_hours_and_nobody_paged_lines() {
+        let plain = |s: &str| FeedMarkdown::template(&["", ""], &[MarkdownArg::Text(s)]);
+        let h = Handoff {
+            off_hours_until: Some(now() + Duration::hours(2)),
+            ..handoff()
+        };
+        let policy = PolicyNamed {
+            with_schedule: plain("Primary (Core)"),
+            alone: plain("Primary"),
+        };
+        let named = Named {
+            current: plain("Alice"),
+            next: NextPerson::Paged(plain("Bob")),
+            not_paged: NotPagedPerson {
+                name: plain("Carol"),
+                because: NotPagedBecause::NotJoinedYet,
+            },
+        };
+        let moment = |_dt: DateTime<Utc>| {
+            FeedMarkdown::template(&["", ""], &[MarkdownArg::Text("10:00 UTC")])
+        };
+        assert!(!say(Line::NowOnCall, &h, &policy, &named, &moment).is_empty());
+        assert!(!say(Line::NowOnCallThenNext, &h, &policy, &named, &moment).is_empty());
+        assert!(!say(Line::NextOnCall, &h, &policy, &named, &moment).is_empty());
+        assert!(!say(Line::NobodyOnCall, &h, &policy, &named, &moment).is_empty());
+        assert!(!say(Line::OffHours, &h, &policy, &named, &moment).is_empty());
+        assert!(!say(Line::NobodyPaged, &h, &policy, &named, &moment).is_empty());
+        assert_eq!(
+            h.posts(Change::NobodyOnCall).len()
+                + h.posts(Change::OffHours).len()
+                + h.posts(Change::NobodyPaged).len(),
+            3
         );
     }
 }

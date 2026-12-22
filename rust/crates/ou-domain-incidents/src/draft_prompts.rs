@@ -2047,4 +2047,12 @@ mod tests {
             .content
             .starts_with("Fill in the template above using ONLY the following incident data."));
     }
+
+    #[test]
+    fn read_text_truncates_utf16_strings_with_ellipsis() {
+        assert_eq!(read_text(None, 10), "");
+        assert_eq!(read_text(Some(&json!("  short  ")), 10), "short");
+        assert_eq!(read_text(Some(&json!("abcdefghijkl")), 6), "abcde…");
+        assert_eq!(read_text(Some(&json!("hi 🚀 world")), 5), "hi…");
+    }
 }

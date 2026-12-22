@@ -823,3 +823,6 @@ pub(crate) const INCIDENT_EPISODE_READ: TableAccess = TableAccess::from_ir(
     ir_table_permissions::INCIDENT_EPISODE,
     DatabaseRequestType::Read,
 );
+
+#[cfg(test)]
+mod routes_coverage_tests;

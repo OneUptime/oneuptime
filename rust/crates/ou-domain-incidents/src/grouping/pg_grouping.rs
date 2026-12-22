@@ -266,7 +266,7 @@ pub async fn group_record_in_postgres_with_options(
         project_id,
         record_id,
         rule,
-        &store_key,
+        &raw_node_key,
         &subject,
         &rec_extra,
         window_cutoff,
@@ -527,7 +527,7 @@ async fn collect_pg_waiting_buffer_in_tx(
     project_id: Uuid,
     record_id: Uuid,
     rule: &PgGroupingRule,
-    store_key: &str,
+    raw_grouping_key: &str,
     subject: &RuleSubject,
     rec_extra: &PgRecordGroupingExtra,
     window_cutoff: Option<DateTime<Utc>>,
@@ -548,7 +548,7 @@ async fn collect_pg_waiting_buffer_in_tx(
         }));
     }
 
-    let wait_key = EpisodeGroupingKey::fit_to_column(&format!("wait:{}:{store_key}", rule.id));
+    let wait_key = EpisodeGroupingKey::wait_key(&rule.id.to_string(), raw_grouping_key);
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "{rec_table}"
            SET "groupingWaitKey" = $2, "updatedAt" = NOW(), "version" = "version" + 1

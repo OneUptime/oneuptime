@@ -415,5 +415,7 @@ mod tests {
             digest.as_ref().map(|digest| digest.subject.as_str()),
             Some("23 on-call responders in Acme & Co have gaps in their notification rules")
         );
+        let err = unavailable(sqlx::Error::RowNotFound);
+        assert!(matches!(err, DomainError::ServiceUnavailable(_)));
     }
 }

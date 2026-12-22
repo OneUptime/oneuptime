@@ -872,4 +872,206 @@ mod tests {
             .join("\n")
         );
     }
+
+    #[test]
+    fn describe_for_model_covers_all_owner_privacy_grouping_declaration_and_channel_branches() {
+        let declared_incident = json!({
+            "kind": "Incident",
+            "severityName": "Sev 1",
+            "isPrivate": true,
+            "privacyRules": [{ "name": "Sec Privacy" }],
+            "owners": {
+                "source": "ProjectOwners",
+                "userNames": ["Eve"],
+                "teamNames": [],
+                "pagedOwners": [{ "name": "Frank" }]
+            },
+            "rules": [],
+            "policies": [{
+                "id": "p-rep",
+                "name": "Repeat Policy",
+                "levelCount": 3,
+                "people": [{ "name": "Grace", "isReachable": false, "problem": "UnknownProblem" }],
+                "repeatPolicy": { "isEnabled": true, "repeatTimes": 3, "isBroken": false }
+            }],
+            "groupingRule": {
+                "kind": "Incident",
+                "name": "",
+                "episodePolicies": [],
+                "episode": {
+                    "recordsToOpen": 0,
+                    "rules": [{ "id": "er1", "name": "Ep Rule" }],
+                    "policies": []
+                }
+            }
+        });
+        let grouping_rule = json!({
+            "kind": "Alert",
+            "name": "Group Payments",
+            "episodePolicies": [
+                { "id": "ep1", "name": "Ep Primary" },
+                { "id": "ep2", "name": "" }
+            ],
+            "episode": {
+                "recordsToOpen": 3,
+                "rules": [],
+                "labelRules": [{ "id": "elr1", "name": "Ep Label" }],
+                "policies": [
+                    {
+                        "id": "ep1",
+                        "name": "Ep Primary",
+                        "isHidden": false,
+                        "levelCount": 1,
+                        "people": [
+                            { "name": "", "channels": ["CustomCh"], "isFallback": true, "isReachable": true }
+                        ],
+                        "laterLevels": [{ "order": 2.5, "escalateAfterInMinutes": 5, "people": [] }],
+                        "repeatPolicy": { "isEnabled": true, "isBroken": true },
+                        "notPaged": ["Dave (quiet hours)"]
+                    },
+                    {
+                        "id": "ep2",
+                        "isHidden": true
+                    }
+                ]
+            }
+        });
+        let high_alert = json!({
+            "kind": "Alert",
+            "severityName": "High",
+            "title": "",
+            "isPrivate": true,
+            "privacyRules": [],
+            "owners": {
+                "source": "OwnerRules",
+                "userNames": [],
+                "teamNames": [],
+                "pagedOwners": [{ "userId": "u1", "name": "Alice" }],
+                "notReached": [
+                    { "problem": "NotInProject", "addedBy": "Criteria" },
+                    { "problem": "TeamOfAnotherProject", "addedBy": "NetworkDevice" },
+                    { "problem": "TeamHasNobodyInProject", "name": "", "addedBy": "OwnerRule", "rule": { "name": "Core Owners" } },
+                    { "problem": "OtherProblem", "addedBy": "Unknown" }
+                ]
+            },
+            "ownerRules": [{ "id": "or1", "name": "Core Owners" }],
+            "labelRules": [{ "id": "lr1", "name": "Prod Labels" }],
+            "rules": [{ "id": "r1", "name": "Alert Pager" }],
+            "ownerMatches": [
+                { "ruleId": "r1", "ownerNames": ["Alice", "Bob"] },
+                { "ruleId": "missing", "ownerNames": ["Carol"] }
+            ],
+            "policies": [],
+            "statusPages": [{ "id": "s1", "name": "", "groups": [{ "id": "g1", "name": "Core" }] }],
+            "workspaceRules": [
+                { "workspaceType": "", "name": "", "channelNames": [] },
+                { "workspaceType": "Slack", "name": "Alerts", "channelNames": ["#alerts"], "createsNewChannel": false }
+            ],
+            "groupingRule": grouping_rule,
+            "declares": {
+                "rule": { "name": "Escalate Alert" },
+                "waitInMinutes": 1,
+                "incident": declared_incident
+            }
+        });
+        let low_alert = json!({
+            "kind": "Alert",
+            "severityName": "Low",
+            "owners": { "source": "Named", "userNames": [], "teamNames": [] },
+            "rules": [],
+            "policies": [],
+            "declares": {
+                "rule": { "name": "" },
+                "waitInMinutes": 0,
+                "incident": {
+                    "kind": "Incident",
+                    "severityName": "Sev 3",
+                    "isHidden": true,
+                    "privacyRules": []
+                }
+            }
+        });
+        let result = json!({
+            "monitorName": "payments-api",
+            "checkedAt": "2026-12-20T12:00:00.000Z",
+            "criteria": [
+                {
+                    "name": "High Error Rate",
+                    "statusName": "",
+                    "statusOwners": {
+                        "source": "ProjectOwners",
+                        "userNames": [],
+                        "teamNames": [],
+                        "pagedOwners": [
+                            { "userId": "u1", "name": "Alice" },
+                            { "userId": "u2", "name": "" }
+                        ]
+                    },
+                    "events": [
+                        {
+                            "kind": "Alert",
+                            "severityName": "Critical",
+                            "isHidden": true,
+                            "privacyRules": [{ "id": "pr1", "name": "PII Guard" }, { "id": "pr2", "name": "" }]
+                        },
+                        high_alert,
+                        low_alert
+                    ],
+                    "statusWorkspaceRules": [
+                        { "workspaceType": "MicrosoftTeams", "name": "Status Feed", "channelNames": ["ops"], "createsNewChannel": false }
+                    ]
+                }
+            ],
+            "workflows": [{ "id": "w1", "name": "Notify Ops", "trigger": "AlertCreated" }],
+            "dependencies": [
+                { "monitorName": "", "isCurrentlySuppressing": false },
+                { "monitorName": "auth-db", "isCurrentlySuppressing": true, "currentStatusName": "" }
+            ],
+            "maintenanceWindows": [
+                { "title": "", "isOngoing": true }
+            ],
+            "breaks": []
+        });
+
+        let out = describe_for_model(&result);
+        assert!(out.contains("nobody as an owner: Alice, someone, whom the on-call page reaches first, so are not emailed as Project Owners too"));
+        assert!(
+            out.contains("made private by \"PII Guard\", a privacy rule the person may not read")
+        );
+        assert!(out.contains("is private (the criteria makes it private)"));
+        assert!(out.contains("is private (made private by \"Sec Privacy\")"));
+        assert!(out.contains(
+            "label rules whose labels decide which on-call rules page it: \"Prod Labels\""
+        ));
+        assert!(out.contains("Alert Owner condition picks owners of it: Alice, Bob"));
+        assert!(out.contains("on-call rule an on-call rule the person may not read matches because its Alert Owner condition"));
+        assert!(out.contains("pages nobody itself: no on-call rule runs a policy for it - the episode it is grouped into pages (below)"));
+        assert!(out.contains("once 3 matching alerts of its group are ongoing"));
+        assert!(out.contains("named by the grouping rule"));
+        assert!(out.contains("Repeat is turned on with 0 repeats"));
+        assert!(out.contains("Repeats 3 times if unacknowledged"));
+        assert!(out.contains("Not paged: Dave (quiet hours)"));
+        assert!(out.contains(
+            "an on-call policy the person may not read (paging is set up, and who is hidden)"
+        ));
+        assert!(out.contains("alert incident rule \"Escalate Alert\" turns it into an incident once it has stayed open 1 minute"));
+        assert!(out.contains(
+            "an alert incident rule the person may not read turns it into an incident right away"
+        ));
+        assert!(out.contains(
+            "status change posts to chat channels: MicrosoftTeams rule \"Status Feed\" (#ops)"
+        ));
+        assert!(out.contains("Workflows triggered: \"Notify Ops\" (AlertCreated)"));
+        assert!(out.contains("a monitor the person may not read (suppresses alerts when down)"));
+        assert!(out.contains("\"auth-db\" (currently suppressing alerts)"));
+        assert!(out.contains(
+            "a maintenance window the person may not read (ongoing, currently suppressing alerts)"
+        ));
+        assert!(out.contains("a workspace notification rule the person may not read"));
+        assert!(
+            out.contains("a status page the person may not read (through monitor group \"Core\")")
+        );
+        assert!(out.contains("a grouping rule the person may not read (groups into an episode)"));
+        assert!(out.contains("pages nobody: neither the grouping rule nor an episode on-call rule runs a policy for it"));
+    }
 }

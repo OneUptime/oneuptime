@@ -5,6 +5,8 @@
 //!
 //! Shapes match `packages/Common/Types/AI/{IncidentAlertAiLogs,IncidentAlertAiInsights,AiActivityInsights,AiOutcomes}.ts`.
 
+#[cfg(test)]
+mod comprehensive_tests;
 mod insights;
 mod outcomes;
 

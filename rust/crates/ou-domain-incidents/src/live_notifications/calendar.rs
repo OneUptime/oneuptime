@@ -365,3 +365,257 @@ pub fn parse_ics_holidays_in_window(
         .collect();
     Ok(holidays)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn calendar_read_error_codes_encode_and_parse_every_variant_and_heuristic() {
+        let all = [
+            ExternalCalendarReadError::NotFound,
+            ExternalCalendarReadError::AccessDenied,
+            ExternalCalendarReadError::ServerError,
+            ExternalCalendarReadError::Unreachable,
+            ExternalCalendarReadError::NotAllowed,
+            ExternalCalendarReadError::Timeout,
+            ExternalCalendarReadError::TooLarge,
+            ExternalCalendarReadError::TooManyRedirects,
+            ExternalCalendarReadError::NotACalendar,
+            ExternalCalendarReadError::TooComplex,
+        ];
+        for code in all {
+            assert_eq!(
+                ExternalCalendarReadError::from_code(code.as_str()),
+                Some(code)
+            );
+            let enc = encode_calendar_read_error(code, None);
+            assert_eq!(parse_calendar_read_error(&enc), (code, None));
+            let enc_status = encode_calendar_read_error(code, Some(503));
+            assert_eq!(parse_calendar_read_error(&enc_status), (code, Some(503)));
+        }
+        assert_eq!(ExternalCalendarReadError::from_code("unknown"), None);
+
+        // Heuristic fallback parsing for freeform DomainError messages
+        let cases = [
+            (
+                "server returned 404",
+                ExternalCalendarReadError::NotFound,
+                Some(404),
+            ),
+            ("gone 410", ExternalCalendarReadError::NotFound, Some(410)),
+            (
+                "auth failed 401",
+                ExternalCalendarReadError::AccessDenied,
+                Some(401),
+            ),
+            (
+                "forbidden 403",
+                ExternalCalendarReadError::AccessDenied,
+                Some(403),
+            ),
+            (
+                "request timed out",
+                ExternalCalendarReadError::Timeout,
+                None,
+            ),
+            (
+                "too many redirects",
+                ExternalCalendarReadError::TooManyRedirects,
+                None,
+            ),
+            (
+                "exceeds size limit",
+                ExternalCalendarReadError::TooLarge,
+                None,
+            ),
+            (
+                "host is disallowed",
+                ExternalCalendarReadError::NotAllowed,
+                None,
+            ),
+            (
+                "missing vcalendar header",
+                ExternalCalendarReadError::NotACalendar,
+                None,
+            ),
+            (
+                "recurrence budget exceeded",
+                ExternalCalendarReadError::TooComplex,
+                None,
+            ),
+            (
+                "upstream HTTP 502.",
+                ExternalCalendarReadError::ServerError,
+                Some(502),
+            ),
+            (
+                "connection reset",
+                ExternalCalendarReadError::Unreachable,
+                None,
+            ),
+        ];
+        for (msg, expected_code, expected_status) in cases {
+            let err = DomainError::ServiceUnavailable(msg.to_string());
+            assert_eq!(
+                parse_calendar_read_error(&err),
+                (expected_code, expected_status)
+            );
+        }
+    }
+
+    #[test]
+    fn normalize_external_calendar_link_handles_webcal_fragments_ports_and_rejections() {
+        assert!(normalize_external_calendar_link("   ").is_err());
+        assert!(normalize_external_calendar_link(&format!(
+            "https://example.com/{}",
+            "a".repeat(MAX_EXTERNAL_CALENDAR_LINK_LENGTH)
+        ))
+        .is_err());
+        assert!(normalize_external_calendar_link("ftp://example.com/cal.ics").is_err());
+        assert!(normalize_external_calendar_link("not a url").is_err());
+
+        assert_eq!(
+            normalize_external_calendar_link("  webcal://Calendar.Example.COM:8443/us.ics#frag ")
+                .ok(),
+            Some((
+                "https://calendar.example.com:8443/us.ics".to_string(),
+                "calendar.example.com:8443".to_string()
+            ))
+        );
+        assert_eq!(
+            normalize_external_calendar_link("WebCalS://example.com/holidays.ics").ok(),
+            Some((
+                "https://example.com/holidays.ics".to_string(),
+                "example.com".to_string()
+            ))
+        );
+        assert_eq!(
+            normalize_external_calendar_link("http://example.com/cal.ics").ok(),
+            Some((
+                "http://example.com/cal.ics".to_string(),
+                "example.com".to_string()
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_url_ips_handles_literal_ips_and_invalid_urls() {
+        let ipv4 = resolve_url_ips("https://127.0.0.1:8443/cal.ics").await;
+        assert!(ipv4.is_ok_and(|ips| ips.len() == 1));
+        let ipv6 = resolve_url_ips("http://[::1]:8080/cal.ics").await;
+        assert!(ipv6.is_ok_and(|ips| ips.len() == 1));
+        assert!(resolve_url_ips("not a url").await.is_err());
+        assert!(
+            resolve_url_ips("https://nonexistent.invalid.test.local/cal.ics")
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn parse_ics_holidays_filters_timed_clamps_spans_defaults_names_and_caps_1000() {
+        let Some(now) = Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).single() else {
+            return;
+        };
+
+        // Invalid ICS -> NotACalendar
+        let bad = parse_ics_holidays_in_window("hello world", now);
+        assert!(bad.is_err());
+        if let Err(err) = bad {
+            assert_eq!(
+                parse_calendar_read_error(&err),
+                (ExternalCalendarReadError::NotACalendar, None)
+            );
+        }
+
+        // Mixed all-day (empty SUMMARY, very long span >366d, out-of-window) + timed meeting
+        let ics = "\
+BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//Test//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:allday-default\r\n\
+DTSTART;VALUE=DATE:20260704\r\n\
+DTEND;VALUE=DATE:20260705\r\n\
+SUMMARY:   \r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:timed-meeting\r\n\
+DTSTART:20260706T090000Z\r\n\
+DTEND:20260706T100000Z\r\n\
+SUMMARY:Standup\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:huge-span\r\n\
+DTSTART;VALUE=DATE:20260620\r\n\
+DTEND;VALUE=DATE:20280901\r\n\
+SUMMARY:Long Holiday\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:far-past\r\n\
+DTSTART;VALUE=DATE:20200101\r\n\
+DTEND;VALUE=DATE:20200102\r\n\
+SUMMARY:Old\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+        let holidays = parse_ics_holidays_in_window(ics, now);
+        assert!(holidays.is_ok());
+        if let Ok(list) = holidays {
+            assert_eq!(list.len(), 2);
+            assert_eq!(list[0].name.as_deref(), Some("Long Holiday"));
+            assert_eq!(list[0].starts_on, "2026-06-20");
+            // Clamped to 366 days inclusive (start + 365 days)
+            assert_eq!(list[0].ends_on, "2027-06-20");
+            assert_eq!(list[1].name.as_deref(), Some("Holiday"));
+            assert_eq!(list[1].starts_on, "2026-07-04");
+            assert_eq!(list[1].ends_on, "2026-07-04");
+        }
+
+        // > 1,000 all-day holidays across past & upcoming -> capped to 1,000 keeping upcoming first
+        let mut big = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n");
+        let base_past = NaiveDate::from_ymd_opt(2026, 4, 1);
+        let base_future = NaiveDate::from_ymd_opt(2026, 6, 16);
+        if let (Some(bp), Some(bf)) = (base_past, base_future) {
+            for i in 0..60 {
+                let d = bp + Duration::days(i);
+                let next = d + Duration::days(1);
+                for dup in 0..4 {
+                    big.push_str(&format!(
+                        "BEGIN:VEVENT\r\nUID:p-{i}-{dup}\r\nDTSTART;VALUE=DATE:{}\r\nDTEND;VALUE=DATE:{}\r\nSUMMARY:Past {i}-{dup}\r\nEND:VEVENT\r\n",
+                        d.format("%Y%m%d"),
+                        next.format("%Y%m%d")
+                    ));
+                }
+            }
+            for i in 0..300 {
+                let d = bf + Duration::days(i);
+                let next = d + Duration::days(1);
+                for dup in 0..3 {
+                    big.push_str(&format!(
+                        "BEGIN:VEVENT\r\nUID:f-{i}-{dup}\r\nDTSTART;VALUE=DATE:{}\r\nDTEND;VALUE=DATE:{}\r\nSUMMARY:Future {i}-{dup}\r\nEND:VEVENT\r\n",
+                        d.format("%Y%m%d"),
+                        next.format("%Y%m%d")
+                    ));
+                }
+            }
+        }
+        big.push_str("END:VCALENDAR\r\n");
+        let capped = parse_ics_holidays_in_window(&big, now);
+        assert!(capped.is_ok());
+        if let Ok(list) = capped {
+            assert_eq!(list.len(), HOLIDAYS_PER_CALENDAR);
+            // All 900 upcoming entries kept + 100 most-recent past entries
+            let future_count = list
+                .iter()
+                .filter(|h| h.name.as_deref().is_some_and(|n| n.starts_with("Future")))
+                .count();
+            assert_eq!(future_count, 900);
+        }
+
+        // Smoke-test default-now wrapper
+        assert!(parse_ics_holidays("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n").is_ok());
+    }
+}

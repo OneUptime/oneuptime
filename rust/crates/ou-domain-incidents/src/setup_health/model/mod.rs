@@ -1507,6 +1507,8 @@ pub struct Facts {
 }
 
 mod chains_and_redaction;
+#[cfg(test)]
+mod comprehensive_tests;
 mod findings;
 
 pub use chains_and_redaction::{

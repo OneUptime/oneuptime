@@ -115,6 +115,16 @@ impl EpisodeGroupingKey {
         )
     }
 
+    /// Wait-buffer key written to `Incident.groupingWaitKey` / `Alert.groupingWaitKey`
+    /// (`VARCHAR(100)`), matching Node's `getGroupingWaitKey`:
+    /// `SHA-256("<ruleId>:<rawGroupingKey>")` as 64 lowercase hex characters.
+    ///
+    /// Hashing the un-obfuscated grouping key keeps public and private records of the same group
+    /// in one wait bucket without storing private titles, and always fits `VARCHAR(100)`.
+    pub fn wait_key(rule_id: &str, raw_grouping_key: &str) -> String {
+        ou_crypto::sha256_hex(format!("{rule_id}:{raw_grouping_key}").as_bytes())
+    }
+
     /// Returns the stored key (hashed if private, then fitted to 500 chars) and ALL lookup
     /// keys to match against existing episodes (both plain and hashed forms fitted to column)
     /// so public and private records interoperate without leaking private titles.

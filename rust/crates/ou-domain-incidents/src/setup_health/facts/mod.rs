@@ -1179,3 +1179,6 @@ pub(crate) async fn read_server_can_send_email(
     // Learned with other settings, it is read as nothing remembered of these: untested.
     Some(!current.is_none_or(|current| current == learned_with))
 }
+
+#[cfg(test)]
+mod facts_helpers_tests;

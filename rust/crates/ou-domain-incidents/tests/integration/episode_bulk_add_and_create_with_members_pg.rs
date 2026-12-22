@@ -333,6 +333,7 @@ async fn insert_alert(
 #[tokio::test]
 async fn bulk_add_incidents_and_alerts_to_episode_fires_workflows_audits_and_severity_raise_pg(
 ) -> TestResult {
+    ou_testkit::trace_everything();
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let f = seed_fixtures(&pool).await?;
     let wired = build_wired_service(&pool)?;
@@ -733,6 +734,7 @@ async fn bulk_add_incidents_and_alerts_to_episode_fires_workflows_audits_and_sev
 #[tokio::test]
 async fn create_episode_with_initial_members_validates_atomically_and_adds_founders_pg(
 ) -> TestResult {
+    ou_testkit::trace_everything();
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let f = seed_fixtures(&pool).await?;
     let wired = build_wired_service(&pool)?;
