@@ -740,7 +740,7 @@ impl StepContext<'_> {
                 %error,
                 "RunbookStarter: runbook execution could not be queued; failing it."
             );
-            let _ = sqlx::query(
+            if let Err(rollback_error) = sqlx::query(
                 r#"UPDATE "RunbookExecution"
                    SET "status" = 'Failed', "completedAt" = NOW(), "failureReason" = $2,
                        "updatedAt" = NOW()
@@ -749,7 +749,15 @@ impl StepContext<'_> {
             .bind(execution_id)
             .bind(RUNBOOK_RUN_NOT_QUEUED_REASON)
             .execute(&self.deps.pool)
-            .await;
+            .await
+            {
+                tracing::warn!(
+                    %runbook_id,
+                    %execution_id,
+                    error = %rollback_error,
+                    "RunbookStarter: could not mark unqueued RunbookExecution as Failed"
+                );
+            }
             return Ok(Outcome::failed(describe_runbook_refusal(
                 RunbookStartRefusal::NotQueued,
                 &runbook_name,

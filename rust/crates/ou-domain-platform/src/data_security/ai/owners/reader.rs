@@ -571,7 +571,6 @@ pub async fn read_code_owners(
 /// `readFacts`: everything that points to the store's owners, each source read apart. Who changed
 /// it comes from the run's read of many stores when it made one for this store (`changes`), else
 /// from a read of its own.
-#[allow(clippy::too_many_arguments)]
 pub async fn read_facts(
     pool: &PgPool,
     clickhouse: Option<&ClickHouseClient>,

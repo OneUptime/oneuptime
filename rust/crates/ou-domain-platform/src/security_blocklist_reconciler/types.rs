@@ -450,15 +450,7 @@ pub fn retry_delay_ms(failed_attempts: i32) -> i64 {
 
 /// Formats a non-negative integer with en-US thousands commas (`10,000`).
 pub fn format_en_us_number(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (idx, ch) in digits.chars().enumerate() {
-        if idx > 0 && (digits.len() - idx).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
+    ou_security_connectors::response_http::count_in_words(n)
 }
 
 /// Computes this minute's UUID slice for the 10-minute sweep (`getSecurityBlocklistSweepRange`).
@@ -719,7 +711,6 @@ pub fn to_block_entry(block: &BlockRecord, can_challenge: bool) -> BlockEntry {
 }
 
 /// Pure planner for one destination pass (`planSecurityBlocklistDestination`).
-#[allow(clippy::too_many_arguments)]
 pub fn plan_destination(
     destination: &dyn DestinationAdapter,
     blocks: &[BlockRecord],

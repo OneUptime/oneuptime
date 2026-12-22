@@ -4,7 +4,10 @@
 use crate::redaction::{redact_text, safe_body, scrub};
 use crate::transport::{ConnectorTransport, HttpRequest, HttpResponse, MAX_QUOTED_BODY_LENGTH};
 use crate::ConnectorError;
+use chrono::{DateTime, Utc};
+use http::Method;
 use ou_security::log_parsers::js::{js_len, js_prefix};
+use serde_json::Value;
 use std::time::Duration;
 
 /// How long one of them may take (`RESPONSE_ACTION_TIMEOUT_IN_MS`).
@@ -75,6 +78,70 @@ pub fn count_in_words(count: usize) -> String {
         grouped.push(digit);
     }
     grouped
+}
+
+/// Requests an OAuth2 access token via form POST and extracts a non-empty `access_token`.
+///
+/// # Errors
+///
+/// Returns a redacted `ConnectorError` on transport failure, non-2xx response, or missing token.
+pub async fn request_oauth_token(
+    transport: &dyn ConnectorTransport,
+    url: String,
+    form: &[(&str, &str)],
+    step: &str,
+    secrets: &[&str],
+) -> Result<String, ConnectorError> {
+    let request = HttpRequest::new(Method::POST, url, REQUEST_TIMEOUT)
+        .header("Accept", "application/json")
+        .form(form);
+    let response = send(transport, request, step, secrets).await?;
+    if !response.is_success() {
+        return Err(failure(step, &response, secrets, None));
+    }
+    serde_json::from_str::<Value>(&response.body_text)
+        .ok()
+        .and_then(|v| {
+            v.get("access_token")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| ConnectorError::new(format!("{step} returned no access_token.")))
+}
+
+/// Sends a Bearer-authenticated JSON request using [`REQUEST_TIMEOUT`] and redacts `secrets`.
+///
+/// # Errors
+///
+/// Returns a redacted `ConnectorError` on transport failure.
+pub async fn send_bearer_json(
+    transport: &dyn ConnectorTransport,
+    step: &str,
+    method: Method,
+    url: String,
+    token: &str,
+    body: Option<String>,
+    secrets: &[&str],
+) -> Result<HttpResponse, ConnectorError> {
+    let mut request = HttpRequest::new(method, url, REQUEST_TIMEOUT)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Accept", "application/json");
+    if let Some(payload) = body {
+        request = request.json(payload);
+    }
+    send(transport, request, step, secrets).await
+}
+
+/// Reads CrowdStrike Falcon's `X-RateLimit-RetryAfter` Unix-epoch header as a human wait duration.
+pub fn falcon_retry_after_wait(response: &HttpResponse, now: DateTime<Utc>) -> Option<String> {
+    let raw = response.header("x-ratelimit-retryafter")?;
+    let epoch_secs = raw.trim().parse::<f64>().ok()?;
+    if !epoch_secs.is_finite() || epoch_secs <= 0.0 {
+        return None;
+    }
+    let wait = (epoch_secs - (now.timestamp_millis() as f64 / 1000.0)).max(1.0);
+    Some(describe_wait(wait))
 }
 
 #[cfg(test)]

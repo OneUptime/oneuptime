@@ -478,7 +478,6 @@ async fn record_under_lock(
     result
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn record_signal(
     deps: &ExecutorDeps,
     signal: &SecurityDetectionSignal,

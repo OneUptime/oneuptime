@@ -641,190 +641,207 @@ async fn process_request_inner(
     let names = get_kept_names(request, enc, prev.as_deref());
 
     continue_findings(
-        deps,
-        &ch,
-        &cluster,
-        request,
+        &FindingsContinuation {
+            deps,
+            ch: &ch,
+            cluster: &cluster,
+            request,
+            counts: request.counts,
+            is_clean,
+            should_confirm_clean: is_clean && !is_checked_now,
+            told_at,
+            options,
+        },
         &names,
         &mut progress,
-        request.counts,
-        is_clean,
-        is_clean && !is_checked_now,
-        told_at,
-        options,
     )
     .await
 }
 
-async fn run_erasure(
+struct FindingsContinuation<'a> {
+    deps: &'a ExecutorDeps,
+    ch: &'a ClickHouseClient,
+    cluster: &'a str,
+    request: &'a OpenErasureRequest,
+    counts: ErasureCounts,
+    is_clean: bool,
+    should_confirm_clean: bool,
+    told_at: i64,
+    options: &'a SecurityUserErasureOptions,
+}
+
+async fn run_erasure_names_step(
     deps: &ExecutorDeps,
     ch: &ClickHouseClient,
-    cluster: &str,
     request: &OpenErasureRequest,
     options: &SecurityUserErasureOptions,
-) -> Result<bool, RequestError> {
+    counts: ErasureCounts,
+    progress: &mut SecurityUserErasureProgress,
+    names: Vec<ErasedName>,
+) -> Result<(bool, Vec<ErasedName>), RequestError> {
     let enc = deps.service.encryption_secret();
-    let prev = deps.env.previous_encryption_secret();
-    let mut progress = read_erasure_progress(request.progress.as_ref());
-    let mut counts = request.counts;
-
-    if progress.tell.is_none() {
-        progress.tell = Some(SecurityUserErasureTellPass {
-            started_at: iso_millis(options.now),
-            step: SecurityUserErasureTellStep::Names,
-            read_from: None,
-            named_events: 0,
-            stamps: 0,
+    let mut found = names;
+    let vault_entries = find_vault_entries_of_tokens(ch, request.project_id, &request.tokens)
+        .await
+        .map_err(|e| RequestError::Other(format!("findEntriesOfTokens: {e}")))?;
+    for entry in vault_entries {
+        found.push(ErasedName {
+            named: entry.user,
+            hashed: entry.token,
         });
-        mark_progress(&deps.pool, request.id, &progress, None, options.now)
-            .await
-            .map_err(RequestError::Other)?;
     }
 
-    let mut names = get_kept_names(request, enc, prev.as_deref());
+    let is_read = read_tell_stretches(
+        ch,
+        request,
+        progress,
+        options,
+        |stretch, _prog| {
+            let tokens = request.tokens.clone();
+            let project_id = request.project_id;
+            async move {
+                find_named_pairs(
+                    ch,
+                    project_id,
+                    &tokens,
+                    Some(stretch),
+                    &check_read_settings(),
+                )
+                .await
+            }
+        },
+        |pairs, prog| {
+            for pair in pairs {
+                found.push(ErasedName {
+                    named: pair.named,
+                    hashed: pair.hashed,
+                });
+            }
+            let distinct = distinct_names(found.clone());
+            let pool = &deps.pool;
+            let req_id = request.id;
+            let now = options.now;
+            let prog_snapshot = prog.clone();
+            async move {
+                mark_in_progress(
+                    pool,
+                    req_id,
+                    counts,
+                    Some(&distinct),
+                    Some(&prog_snapshot),
+                    enc,
+                    now,
+                )
+                .await
+            }
+        },
+    )
+    .await?;
 
-    if progress
-        .tell
-        .as_ref()
-        .is_some_and(|t| t.step == SecurityUserErasureTellStep::Names)
-    {
-        let mut found = names.clone();
-        let vault_entries = find_vault_entries_of_tokens(ch, request.project_id, &request.tokens)
-            .await
-            .map_err(|e| RequestError::Other(format!("findEntriesOfTokens: {e}")))?;
-        for entry in vault_entries {
-            found.push(ErasedName {
-                named: entry.user,
-                hashed: entry.token,
-            });
-        }
-
-        let is_read = read_tell_stretches(
-            ch,
-            request,
-            &mut progress,
-            options,
-            |stretch, _prog| {
-                let tokens = request.tokens.clone();
-                let project_id = request.project_id;
-                async move {
-                    let pairs = find_named_pairs(
-                        ch,
-                        project_id,
-                        &tokens,
-                        Some(stretch),
-                        &check_read_settings(),
-                    )
-                    .await?;
-                    Ok(pairs)
-                }
-            },
-            |pairs, prog| {
-                for pair in pairs {
-                    found.push(ErasedName {
-                        named: pair.named,
-                        hashed: pair.hashed,
-                    });
-                }
-                let distinct = distinct_names(found.clone());
-                let pool = &deps.pool;
-                let req_id = request.id;
-                let now = options.now;
-                let prog_snapshot = prog.clone();
-                async move {
-                    mark_in_progress(
-                        pool,
-                        req_id,
-                        counts,
-                        Some(&distinct),
-                        Some(&prog_snapshot),
-                        enc,
-                        now,
-                    )
-                    .await
-                }
-            },
-        )
-        .await?;
-
-        names = distinct_names(found);
-        if !is_read {
-            return Ok(false);
-        }
-
+    let distinct = distinct_names(found);
+    if is_read {
         if let Some(tell) = progress.tell.as_mut() {
             tell.step = SecurityUserErasureTellStep::Records;
             tell.read_from = None;
         }
     }
+    Ok((is_read, distinct))
+}
 
-    if progress
-        .tell
-        .as_ref()
-        .is_some_and(|t| t.step == SecurityUserErasureTellStep::Records)
-    {
-        let corr = find_correlation_values(&deps.pool, enc, request.project_id, &names)
-            .await
-            .map_err(RequestError::Other)?;
-        names.extend(corr);
-        names = distinct_names(names);
-
-        mark_in_progress(
-            &deps.pool,
-            request.id,
-            counts,
-            Some(&names),
-            Some(&progress),
-            enc,
-            options.now,
-        )
+async fn run_erasure_records_step(
+    deps: &ExecutorDeps,
+    request: &OpenErasureRequest,
+    options: &SecurityUserErasureOptions,
+    counts: &mut ErasureCounts,
+    progress: &mut SecurityUserErasureProgress,
+    mut names: Vec<ErasedName>,
+) -> Result<Vec<ErasedName>, RequestError> {
+    let enc = deps.service.encryption_secret();
+    let corr = find_correlation_values(&deps.pool, enc, request.project_id, &names)
         .await
         .map_err(RequestError::Other)?;
+    names.extend(corr);
+    names = distinct_names(names);
 
-        let rec_counts = unname_records(
-            &deps.pool,
-            &deps.service,
-            enc,
-            request.project_id,
-            &names,
-            options.now,
-            &options.deadline,
-        )
-        .await
-        .map_err(RequestError::Other)?;
+    mark_in_progress(
+        &deps.pool,
+        request.id,
+        *counts,
+        Some(&names),
+        Some(progress),
+        enc,
+        options.now,
+    )
+    .await
+    .map_err(RequestError::Other)?;
 
-        counts.cases_unnamed = counts.cases_unnamed.saturating_add(rec_counts.cases);
-        counts.proposals_withdrawn = counts
-            .proposals_withdrawn
-            .saturating_add(rec_counts.proposals);
-        if let Some(tell) = progress.tell.as_mut() {
-            tell.step = SecurityUserErasureTellStep::Events;
-            tell.read_from = None;
-        }
+    let rec_counts = unname_records(
+        &deps.pool,
+        &deps.service,
+        enc,
+        request.project_id,
+        &names,
+        options.now,
+        &options.deadline,
+    )
+    .await
+    .map_err(RequestError::Other)?;
 
-        mark_in_progress(
-            &deps.pool,
-            request.id,
-            counts,
-            None,
-            Some(&progress),
-            enc,
-            options.now,
-        )
-        .await
-        .map_err(RequestError::Other)?;
+    counts.cases_unnamed = counts.cases_unnamed.saturating_add(rec_counts.cases);
+    counts.proposals_withdrawn = counts
+        .proposals_withdrawn
+        .saturating_add(rec_counts.proposals);
+    if let Some(tell) = progress.tell.as_mut() {
+        tell.step = SecurityUserErasureTellStep::Events;
+        tell.read_from = None;
     }
 
-    let names_for_stamps = names.clone();
-    let is_read = read_tell_stretches(
+    mark_in_progress(
+        &deps.pool,
+        request.id,
+        *counts,
+        None,
+        Some(progress),
+        enc,
+        options.now,
+    )
+    .await
+    .map_err(RequestError::Other)?;
+
+    Ok(names)
+}
+
+struct ErasureStepCtx<'a> {
+    deps: &'a ExecutorDeps,
+    ch: &'a ClickHouseClient,
+    cluster: &'a str,
+    request: &'a OpenErasureRequest,
+    options: &'a SecurityUserErasureOptions,
+}
+
+async fn run_erasure_events_step(
+    ctx: &ErasureStepCtx<'_>,
+    counts: ErasureCounts,
+    progress: &mut SecurityUserErasureProgress,
+    names: &[ErasedName],
+) -> Result<bool, RequestError> {
+    let ErasureStepCtx {
+        deps,
+        ch,
+        cluster,
+        request,
+        options,
+    } = *ctx;
+    let enc = deps.service.encryption_secret();
+    read_tell_stretches(
         ch,
         request,
-        &mut progress,
+        progress,
         options,
         |stretch, prog| {
             let tokens = request.tokens.clone();
             let project_id = request.project_id;
-            let names_ref = names_for_stamps.clone();
+            let names_ref = names.to_vec();
             let current_stamps = prog.tell.as_ref().map_or(0, |t| t.stamps) as usize;
             let sync_mutations = options.sync_mutations;
             async move {
@@ -869,6 +886,71 @@ async fn run_erasure(
                 mark_in_progress(pool, req_id, counts, None, Some(&prog_snapshot), enc, now).await
             }
         },
+    )
+    .await
+}
+
+async fn run_erasure(
+    deps: &ExecutorDeps,
+    ch: &ClickHouseClient,
+    cluster: &str,
+    request: &OpenErasureRequest,
+    options: &SecurityUserErasureOptions,
+) -> Result<bool, RequestError> {
+    let enc = deps.service.encryption_secret();
+    let prev = deps.env.previous_encryption_secret();
+    let mut progress = read_erasure_progress(request.progress.as_ref());
+    let mut counts = request.counts;
+
+    if progress.tell.is_none() {
+        progress.tell = Some(SecurityUserErasureTellPass {
+            started_at: iso_millis(options.now),
+            step: SecurityUserErasureTellStep::Names,
+            read_from: None,
+            named_events: 0,
+            stamps: 0,
+        });
+        mark_progress(&deps.pool, request.id, &progress, None, options.now)
+            .await
+            .map_err(RequestError::Other)?;
+    }
+
+    let mut names = get_kept_names(request, enc, prev.as_deref());
+
+    if progress
+        .tell
+        .as_ref()
+        .is_some_and(|t| t.step == SecurityUserErasureTellStep::Names)
+    {
+        let (is_read, next_names) =
+            run_erasure_names_step(deps, ch, request, options, counts, &mut progress, names)
+                .await?;
+        names = next_names;
+        if !is_read {
+            return Ok(false);
+        }
+    }
+
+    if progress
+        .tell
+        .as_ref()
+        .is_some_and(|t| t.step == SecurityUserErasureTellStep::Records)
+    {
+        names = run_erasure_records_step(deps, request, options, &mut counts, &mut progress, names)
+            .await?;
+    }
+
+    let is_read = run_erasure_events_step(
+        &ErasureStepCtx {
+            deps,
+            ch,
+            cluster,
+            request,
+            options,
+        },
+        counts,
+        &mut progress,
+        &names,
     )
     .await?;
 
@@ -928,17 +1010,19 @@ async fn run_erasure(
     let told_at = options.now.timestamp_millis();
 
     continue_findings(
-        deps,
-        ch,
-        cluster,
-        request,
+        &FindingsContinuation {
+            deps,
+            ch,
+            cluster,
+            request,
+            counts,
+            is_clean,
+            should_confirm_clean: false,
+            told_at,
+            options,
+        },
         &names,
         &mut progress,
-        counts,
-        is_clean,
-        false,
-        told_at,
-        options,
     )
     .await
 }
@@ -1225,20 +1309,22 @@ fn start_pass(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn continue_findings(
-    deps: &ExecutorDeps,
-    ch: &ClickHouseClient,
-    cluster: &str,
-    request: &OpenErasureRequest,
+    ctx: &FindingsContinuation<'_>,
     names: &[ErasedName],
     progress: &mut SecurityUserErasureProgress,
-    counts: ErasureCounts,
-    is_clean: bool,
-    should_confirm_clean: bool,
-    told_at: i64,
-    options: &SecurityUserErasureOptions,
 ) -> Result<bool, RequestError> {
+    let FindingsContinuation {
+        deps,
+        ch,
+        cluster,
+        request,
+        counts,
+        is_clean,
+        told_at: _,
+        options,
+        ..
+    } = *ctx;
     let clean_since = if is_clean {
         progress
             .clean_since
@@ -1255,18 +1341,7 @@ async fn continue_findings(
 
     if names.is_empty() {
         if is_clean {
-            return finish_request(
-                deps,
-                ch,
-                request,
-                &kept,
-                progress,
-                counts,
-                should_confirm_clean,
-                told_at,
-                options,
-            )
-            .await;
+            return finish_request(ctx, &kept, progress).await;
         }
         if is_clean_since_new {
             let events_unnamed = counts.events_unnamed.max(get_events_unnamed(progress));
@@ -1286,18 +1361,7 @@ async fn continue_findings(
     let current = match progress.findings.clone() {
         Some(pass) if pass.ended_at.is_some() => {
             if pass.is_final && pass.changed == 0 && is_clean {
-                return finish_request(
-                    deps,
-                    ch,
-                    request,
-                    &kept,
-                    progress,
-                    counts,
-                    should_confirm_clean,
-                    told_at,
-                    options,
-                )
-                .await;
+                return finish_request(ctx, &kept, progress).await;
             }
             if !can_start_final_pass(
                 progress,
@@ -1405,18 +1469,7 @@ async fn continue_findings(
     progress.unnamed_findings = progress.unnamed_findings.max(pass_unnamed);
 
     if is_final_clean {
-        return finish_request(
-            deps,
-            ch,
-            request,
-            &kept,
-            progress,
-            counts,
-            should_confirm_clean,
-            told_at,
-            options,
-        )
-        .await;
+        return finish_request(ctx, &kept, progress).await;
     }
 
     let events_unnamed = counts.events_unnamed.max(get_events_unnamed(progress));
@@ -1432,18 +1485,21 @@ async fn continue_findings(
     Ok(false)
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn finish_request(
-    deps: &ExecutorDeps,
-    ch: &ClickHouseClient,
-    request: &OpenErasureRequest,
+    ctx: &FindingsContinuation<'_>,
     names: &[ErasedName],
     progress: &mut SecurityUserErasureProgress,
-    counts: ErasureCounts,
-    should_confirm_clean: bool,
-    told_at: i64,
-    options: &SecurityUserErasureOptions,
 ) -> Result<bool, RequestError> {
+    let FindingsContinuation {
+        deps,
+        ch,
+        request,
+        counts,
+        should_confirm_clean,
+        told_at,
+        options,
+        ..
+    } = *ctx;
     if should_confirm_clean {
         let found = check_now(deps, ch, request, progress, told_at, options).await?;
         if found != ErasureCheck::Clean {
@@ -1649,7 +1705,7 @@ async fn record_failure(
     );
 
     if attempts < MAX_ERASURE_ATTEMPTS {
-        let _ = sqlx::query(
+        if let Err(error) = sqlx::query(
             r#"UPDATE "SecurityUserErasureRequest"
                SET "status" = 'InProgress',
                    "attempts" = $2,
@@ -1663,7 +1719,15 @@ async fn record_failure(
         .bind(&truncated)
         .bind(now)
         .execute(&deps.pool)
-        .await;
+        .await
+        {
+            tracing::error!(
+                request_id = %request.id,
+                attempts,
+                %error,
+                "SecurityUserErasure: could not persist retry attempt counter"
+            );
+        }
         return;
     }
 

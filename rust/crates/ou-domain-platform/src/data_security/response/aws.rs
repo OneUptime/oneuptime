@@ -249,7 +249,6 @@ pub async fn block_s3_bucket_public_access(
 
 /// Revokes public (`all`) and non-connected account sharing on a manual RDS/cluster snapshot
 /// (`revokeRdsSnapshotSharing`).
-#[allow(clippy::too_many_arguments)]
 pub async fn revoke_rds_snapshot_sharing(
     clouds: &Clouds,
     settings: &ConnectionSettings,

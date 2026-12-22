@@ -337,7 +337,6 @@ impl ForgejoApi {
     /// (`createPullRequestReview`): a comment only, never an approval or a request for
     /// changes, pinned to the head it was reviewed at. The server takes it whole or refuses
     /// it. Answers the review's id.
-    #[allow(clippy::too_many_arguments)]
     pub async fn create_pull_request_review(
         &self,
         owner: &str,

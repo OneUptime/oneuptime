@@ -246,6 +246,17 @@ fn risk_signal(
     }
 }
 
+struct RiskRowWrite<'a> {
+    project_id: Uuid,
+    entity_key: &'a str,
+    entity: &'a (String, String),
+    row: Option<&'a RiskRow>,
+    contributions: &'a [Contribution],
+    rules: &'a [CriticalityRule],
+    settings: RiskSettings,
+    now: DateTime<Utc>,
+}
+
 impl EntityRisk {
     /// Over the server's stores.
     pub fn new(deps: ExecutorDeps) -> Self {
@@ -441,16 +452,16 @@ impl EntityRisk {
                             None => (entity_type.clone(), value.clone()),
                         };
                         match self
-                            .write_row(
+                            .write_row(&RiskRowWrite {
                                 project_id,
-                                key,
-                                &entity,
+                                entity_key: key,
+                                entity: &entity,
                                 row,
-                                &contributions,
-                                &rules,
+                                contributions: &contributions,
+                                rules: &rules,
                                 settings,
                                 now,
-                            )
+                            })
                             .await
                         {
                             Ok(signal) => {
@@ -482,18 +493,20 @@ impl EntityRisk {
     /// `writeRow`: one entity's row once its sources are what they are now - its score and
     /// criticality, its ATT&CK ids, when its next source stops counting, and its history. The
     /// detection its risk raises, when it raises one, the row marked with when.
-    #[allow(clippy::too_many_arguments)]
     async fn write_row(
         &self,
-        project_id: Uuid,
-        entity_key: &str,
-        (entity_type, entity_value): &(String, String),
-        row: Option<&RiskRow>,
-        contributions: &[Contribution],
-        rules: &[CriticalityRule],
-        settings: RiskSettings,
-        now: DateTime<Utc>,
+        write: &RiskRowWrite<'_>,
     ) -> Result<Option<SecurityDetectionSignal>, String> {
+        let RiskRowWrite {
+            project_id,
+            entity_key,
+            entity: (entity_type, entity_value),
+            row,
+            contributions,
+            rules,
+            settings,
+            now,
+        } = *write;
         let criticality = find_criticality_rule((entity_type, entity_value), rules)
             .map(|rule| rule.criticality.clone());
         let summary = compute(contributions, criticality.as_deref(), now);
@@ -645,16 +658,16 @@ impl EntityRisk {
                     let entity = (row.entity_type.clone().unwrap_or_default(), value);
                     let contributions = read_contributions(row.contributions.as_ref());
                     match self
-                        .write_row(
+                        .write_row(&RiskRowWrite {
                             project_id,
-                            &key,
-                            &entity,
-                            Some(&row),
-                            &contributions,
-                            &rules,
+                            entity_key: &key,
+                            entity: &entity,
+                            row: Some(&row),
+                            contributions: &contributions,
+                            rules: &rules,
                             settings,
                             now,
-                        )
+                        })
                         .await
                     {
                         Ok(signal) => {

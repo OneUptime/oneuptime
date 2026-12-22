@@ -15,8 +15,14 @@ use chrono::{DateTime, Utc};
 use http::Method;
 use ou_crypto::decrypt_with_rotation;
 use ou_http_kit::parse_retry_after;
-use ou_security_connectors::response_http::{describe_wait, failure, send, REQUEST_TIMEOUT};
-use ou_security_connectors::transport::{ConnectorTransport, HttpRequest, HttpResponse};
+use ou_security_connectors::containment::defender::{
+    defender_cloud_endpoints, DefenderCloudEndpoints,
+};
+use ou_security_connectors::containment::odata_quoted_value as odata_quoted;
+use ou_security_connectors::response_http::{
+    describe_wait, failure, request_oauth_token, send_bearer_json,
+};
+use ou_security_connectors::transport::{ConnectorTransport, HttpResponse};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -73,10 +79,6 @@ pub fn to_defender_address(value: &str) -> String {
         .join(":")
 }
 
-fn odata_quoted(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
-}
-
 fn defender_indicator_type(kind: IndicatorType) -> Option<&'static str> {
     match kind {
         IndicatorType::IpAddress => Some("IpAddress"),
@@ -105,38 +107,11 @@ fn from_defender_action(action: &str) -> String {
     }
 }
 
-#[derive(Debug, Clone)]
-struct DefenderEndpoints {
-    login_host: String,
-    api_host: String,
-    resource: String,
-}
-
-impl DefenderEndpoints {
-    fn for_cloud(cloud: &str) -> Result<Self, String> {
-        let (login, api, resource) = match cloud {
-            "public" | "" => (
-                "https://login.microsoftonline.com",
-                "https://api.security.microsoft.com",
-                "https://api.securitycenter.microsoft.com",
-            ),
-            "usgov" => (
-                "https://login.microsoftonline.us",
-                "https://api-gov.securitycenter.microsoft.us",
-                "https://api-gov.securitycenter.microsoft.us",
-            ),
-            other => {
-                return Err(format!(
-                    "The connection's Microsoft cloud \"{other}\" is not one OneUptime knows."
-                ));
-            }
-        };
-        Ok(Self {
-            login_host: login.to_string(),
-            api_host: api.to_string(),
-            resource: resource.to_string(),
-        })
-    }
+fn resolve_defender_endpoints(cloud: &str) -> Result<DefenderCloudEndpoints, String> {
+    let normalized = if cloud.is_empty() { "public" } else { cloud };
+    defender_cloud_endpoints(normalized).ok_or_else(|| {
+        format!("The connection's Microsoft cloud \"{cloud}\" is not one OneUptime knows.")
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -167,7 +142,7 @@ struct DefenderImportResult {
 
 /// Client for Microsoft Defender for Endpoint's `/api/indicators` API.
 pub struct DefenderEndpointClient {
-    endpoints: DefenderEndpoints,
+    endpoints: DefenderCloudEndpoints,
     tenant_id: String,
     client_id: String,
     client_secret: String,
@@ -192,7 +167,7 @@ impl DefenderEndpointClient {
         cloud: &str,
         transport: Arc<dyn ConnectorTransport>,
     ) -> Result<Self, String> {
-        let endpoints = DefenderEndpoints::for_cloud(cloud)?;
+        let endpoints = resolve_defender_endpoints(cloud)?;
         Ok(Self {
             endpoints,
             tenant_id,
@@ -207,35 +182,25 @@ impl DefenderEndpointClient {
         if let Some(tok) = self.access_token.lock().await.clone() {
             return Ok(tok);
         }
-        let step = "Microsoft Defender token request";
         let tenant: String =
             url::form_urlencoded::byte_serialize(self.tenant_id.as_bytes()).collect();
         let scope = format!("{}/.default", self.endpoints.resource);
         let url = format!("{}/{tenant}/oauth2/v2.0/token", self.endpoints.login_host);
-        let request = HttpRequest::new(Method::POST, url, REQUEST_TIMEOUT)
-            .header("Accept", "application/json")
-            .form(&[
+        let secrets = [self.client_secret.as_str()];
+        let token = request_oauth_token(
+            self.transport.as_ref(),
+            url,
+            &[
                 ("grant_type", "client_credentials"),
                 ("client_id", self.client_id.as_str()),
                 ("client_secret", self.client_secret.as_str()),
                 ("scope", scope.as_str()),
-            ]);
-        let secrets = [self.client_secret.as_str()];
-        let response = send(self.transport.as_ref(), request, step, &secrets)
-            .await
-            .map_err(|e| DestinationError::plain(e.message()))?;
-        if !response.is_success() {
-            return Err(DestinationError::plain(
-                failure(step, &response, &secrets, None).message(),
-            ));
-        }
-        let body: Value = serde_json::from_str(&response.body_text).unwrap_or(Value::Null);
-        let token = body
-            .get("access_token")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| DestinationError::plain(format!("{step} returned no access_token.")))?
-            .to_string();
+            ],
+            "Microsoft Defender token request",
+            &secrets,
+        )
+        .await
+        .map_err(|e| DestinationError::plain(e.message()))?;
         *self.access_token.lock().await = Some(token.clone());
         Ok(token)
     }
@@ -248,16 +213,18 @@ impl DefenderEndpointClient {
         body: Option<String>,
     ) -> Result<(HttpResponse, String), DestinationError> {
         let token = self.access_token().await?;
-        let mut request = HttpRequest::new(method, url, REQUEST_TIMEOUT)
-            .header("Authorization", format!("Bearer {token}"))
-            .header("Accept", "application/json");
-        if let Some(json_body) = body {
-            request = request.json(json_body);
-        }
         let secrets = [self.client_secret.as_str(), token.as_str()];
-        let response = send(self.transport.as_ref(), request, step, &secrets)
-            .await
-            .map_err(|e| DestinationError::plain(e.message()))?;
+        let response = send_bearer_json(
+            self.transport.as_ref(),
+            step,
+            method,
+            url,
+            &token,
+            body,
+            &secrets,
+        )
+        .await
+        .map_err(|e| DestinationError::plain(e.message()))?;
         Ok((response, token))
     }
 

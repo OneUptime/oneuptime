@@ -1345,7 +1345,6 @@ pub async fn plan_for_issue(
 }
 
 /// Starts a telemetry leak fix Code task for `plan` (`TelemetryLeakFix.start`).
-#[allow(clippy::too_many_arguments)]
 pub async fn start_telemetry_leak_fix(
     deps: &TelemetryLeakFixDeps<'_>,
     project_id: Uuid,

@@ -7,8 +7,8 @@
 //! - `POST {base}/devices/entities/devices-actions/v2?action_name=lift_containment`
 
 use crate::crowdstrike_falcon::CLOUDS;
-use crate::response_http::{failure, send, REQUEST_TIMEOUT};
-use crate::transport::{ConnectorTransport, HttpRequest, HttpResponse};
+use crate::response_http::{failure, request_oauth_token, send_bearer_json};
+use crate::transport::{ConnectorTransport, HttpResponse};
 use crate::ConnectorError;
 use http::Method;
 use parking_lot::Mutex;
@@ -103,32 +103,19 @@ impl CrowdStrikeResponseClient {
         if let Some(token) = self.access_token.lock().clone() {
             return Ok(token);
         }
-        let step = "CrowdStrike Falcon token request";
-        let req = HttpRequest::new(
-            Method::POST,
-            format!("{}/oauth2/token", self.base_url),
-            REQUEST_TIMEOUT,
-        )
-        .header("Accept", "application/json")
-        .form(&[
-            ("client_id", self.client_id.as_str()),
-            ("client_secret", self.client_secret.as_str()),
-        ]);
         let secrets = self.secrets();
         let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
-        let resp = send(self.transport.as_ref(), req, step, &secret_refs).await?;
-        if !resp.is_success() {
-            return Err(failure(step, &resp, &secret_refs, None));
-        }
-        let token = serde_json::from_str::<Value>(&resp.body_text)
-            .ok()
-            .and_then(|v| {
-                v.get("access_token")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| ConnectorError::new(format!("{step} returned no access_token.")))?;
+        let token = request_oauth_token(
+            self.transport.as_ref(),
+            format!("{}/oauth2/token", self.base_url),
+            &[
+                ("client_id", self.client_id.as_str()),
+                ("client_secret", self.client_secret.as_str()),
+            ],
+            "CrowdStrike Falcon token request",
+            &secret_refs,
+        )
+        .await?;
         *self.access_token.lock() = Some(token.clone());
         Ok(token)
     }
@@ -141,15 +128,18 @@ impl CrowdStrikeResponseClient {
         body: Option<String>,
     ) -> Result<HttpResponse, ConnectorError> {
         let token = self.get_access_token().await?;
-        let mut req = HttpRequest::new(method, url, REQUEST_TIMEOUT)
-            .header("Authorization", format!("Bearer {token}"))
-            .header("Accept", "application/json");
-        if let Some(payload) = body {
-            req = req.json(payload);
-        }
         let secrets = self.secrets();
         let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
-        send(self.transport.as_ref(), req, step, &secret_refs).await
+        send_bearer_json(
+            self.transport.as_ref(),
+            step,
+            method,
+            url,
+            &token,
+            body,
+            &secret_refs,
+        )
+        .await
     }
 
     /// Looks up up to 10 Falcon device IDs matching `hostname`.

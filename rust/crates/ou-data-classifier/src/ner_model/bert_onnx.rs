@@ -319,6 +319,14 @@ struct QuantizedActivation {
     zero_point: i32,
 }
 
+struct AttentionBuffers<'a> {
+    q: &'a [f32],
+    k: &'a [f32],
+    v: &'a [f32],
+    scores: &'a mut [f32],
+    context: &'a mut [f32],
+}
+
 /// ONNX `DynamicQuantizeLinear`: per-tensor dynamic asymmetric UINT8 quantization.
 fn dynamic_quantize_linear(x: &[f32], tokens: usize, dim: usize) -> QuantizedActivation {
     let mut min_val = 0.0f32;
@@ -612,16 +620,19 @@ impl QuantizedBertNer {
             layer.value.forward_quantized(&qx_in, &mut v);
 
             // Multi-head scaled dot-product attention.
+            let mut attn_bufs = AttentionBuffers {
+                q: &q,
+                k: &k,
+                v: &v,
+                scores: &mut scores,
+                context: &mut context,
+            };
             self.run_attention(
                 batch.rows,
                 batch.width,
                 &batch.attention_mask,
-                &q,
-                &k,
-                &v,
                 attn_scale,
-                &mut scores,
-                &mut context,
+                &mut attn_bufs,
             );
 
             // Attention output dense + residual + LayerNorm.
@@ -662,19 +673,21 @@ impl QuantizedBertNer {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn run_attention(
         &self,
         rows: usize,
         width: usize,
         attention_mask: &[i64],
-        q: &[f32],
-        k: &[f32],
-        v: &[f32],
         attn_scale: f32,
-        scores: &mut [f32],
-        context: &mut [f32],
+        bufs: &mut AttentionBuffers<'_>,
     ) {
+        let AttentionBuffers {
+            q,
+            k,
+            v,
+            scores,
+            context,
+        } = bufs;
         let h = self.hidden_size;
         let hd = self.head_dim;
         for row in 0..rows {

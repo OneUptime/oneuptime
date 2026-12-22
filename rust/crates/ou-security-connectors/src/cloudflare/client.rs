@@ -26,14 +26,16 @@ use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
 
-const API: &str = "https://api.cloudflare.com/client/v4";
+/// Cloudflare v4 REST API base URL.
+pub const API: &str = "https://api.cloudflare.com/client/v4";
 const TOKEN_STEP: &str = "Cloudflare API token check";
 const ZONES_STEP: &str = "Cloudflare zones request";
 pub(super) const ANALYTICS_STEP: &str = "Cloudflare GraphQL Analytics request";
 const LISTS_STEP: &str = "Cloudflare lists request";
 const RULES_STEP: &str = "Cloudflare custom rules request";
 const ACCESS_RULES_STEP: &str = "Cloudflare IP Access Rules request";
-pub(super) const CUSTOM_RULES_PHASE: &str = "http_request_firewall_custom";
+/// Cloudflare ruleset phase for zone custom firewall rules.
+pub const CUSTOM_RULES_PHASE: &str = "http_request_firewall_custom";
 
 const ZONES_PER_PAGE: &str = "50";
 /// What the GraphQL API asks to wait when its budget is spent.
@@ -273,20 +275,24 @@ fn is_unknown_token(message: &str) -> bool {
     message.eq_ignore_ascii_case("unauthorized") || says(message, &["authentication"])
 }
 
+/// Whether a Cloudflare error message indicates a concurrent pending bulk/list operation.
+pub fn is_busy_error_message(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    (lower.contains("pending") || lower.contains("outstanding") || lower.contains("in progress"))
+        && (lower.contains("operation") || lower.contains("bulk"))
+}
+
 fn is_busy_answer(response: &HttpResponse) -> bool {
     if !matches!(response.status, 400 | 409) {
         return false;
     }
-    errors_of(response).iter().any(|(message, _)| {
-        let lower = message.to_lowercase();
-        (lower.contains("pending")
-            || lower.contains("outstanding")
-            || lower.contains("in progress"))
-            && (lower.contains("operation") || lower.contains("bulk"))
-    })
+    errors_of(response)
+        .iter()
+        .any(|(message, _)| is_busy_error_message(message))
 }
 
-fn is_limit_message(message: &str) -> bool {
+/// Whether a Cloudflare error message indicates a plan/account quota limit (not a rate limit).
+pub fn is_limit_message(message: &str) -> bool {
     let lower = message.to_lowercase();
     !lower.contains("rate limit")
         && (lower.contains("exceed")

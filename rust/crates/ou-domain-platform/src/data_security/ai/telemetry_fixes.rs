@@ -791,7 +791,6 @@ pub fn pick_proposed_plan(
 }
 
 /// `TelemetryLeakFixAction.apply`: replans the service's telemetry fixes and queues the Code task.
-#[allow(clippy::too_many_arguments)]
 pub async fn apply_telemetry_leak_fix(
     maker: &Maker<'_>,
     clickhouse: Option<&ClickHouseClient>,

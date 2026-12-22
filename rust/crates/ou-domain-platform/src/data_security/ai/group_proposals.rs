@@ -229,21 +229,44 @@ async fn decide_fix_work(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn propose_and_tell(
-    deps: &ExecutorDeps,
-    dashboard: &DashboardUrl,
-    code_tasks: Option<&CodeTaskApiState>,
-    clouds: Option<&Clouds>,
+struct GroupProposalEnv<'a> {
+    deps: &'a ExecutorDeps,
+    dashboard: &'a DashboardUrl,
+    code_tasks: Option<&'a CodeTaskApiState>,
+    clouds: Option<&'a Clouds>,
     project_id: Uuid,
+    now: DateTime<Utc>,
+}
+
+struct GroupProposalSpec<'a> {
     group_id: Uuid,
     kind: ProposalKind,
-    change: &PlannedChange,
-    work: &WorkDecision,
+    change: &'a PlannedChange,
+    work: &'a WorkDecision,
     verdict: super::plan::WithoutAskingVerdict,
     risk_score: i64,
-    now: DateTime<Utc>,
+}
+
+async fn propose_and_tell(
+    env: &GroupProposalEnv<'_>,
+    spec: &GroupProposalSpec<'_>,
 ) -> Result<DecisionEntry, String> {
+    let GroupProposalEnv {
+        deps,
+        dashboard,
+        code_tasks,
+        clouds,
+        project_id,
+        now,
+    } = *env;
+    let GroupProposalSpec {
+        group_id,
+        kind,
+        change,
+        work,
+        verdict,
+        risk_score,
+    } = *spec;
     let told_already = read_waiting_issue_ids(&deps.pool, project_id, group_id, kind).await;
     let entry = propose_change(
         deps,
@@ -510,19 +533,21 @@ fn build_cloud_group_change(
     (change, safety)
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn propose_for_group(
-    deps: &ExecutorDeps,
-    dashboard: &DashboardUrl,
-    code_tasks: Option<&CodeTaskApiState>,
-    clouds: Option<&Clouds>,
-    project_id: Uuid,
+    env: &GroupProposalEnv<'_>,
     group: &StoredIssueGroup,
     rules: Option<&[PgRow]>,
     category_of: &HashMap<String, String>,
     require_two_approvals: bool,
-    now: DateTime<Utc>,
 ) -> Result<usize, String> {
+    let GroupProposalEnv {
+        deps,
+        dashboard,
+        code_tasks,
+        clouds,
+        project_id,
+        now,
+    } = *env;
     let previous = deps.env.previous_encryption_secret();
     let desk = GroupFixDesk {
         service: &deps.service,
@@ -592,18 +617,15 @@ async fn propose_for_group(
                 changes_without_asking_this_hour,
             });
             propose_and_tell(
-                deps,
-                dashboard,
-                code_tasks,
-                clouds,
-                project_id,
-                group.id,
-                ProposalKind::FixIssueGroupInCode,
-                &change,
-                &work,
-                verdict,
-                risk_score,
-                now,
+                env,
+                &GroupProposalSpec {
+                    group_id: group.id,
+                    kind: ProposalKind::FixIssueGroupInCode,
+                    change: &change,
+                    work: &work,
+                    verdict,
+                    risk_score,
+                },
             )
             .await?;
             proposed += 1;
@@ -625,18 +647,15 @@ async fn propose_for_group(
                 changes_without_asking_this_hour,
             });
             propose_and_tell(
-                deps,
-                dashboard,
-                code_tasks,
-                clouds,
-                project_id,
-                group.id,
-                ProposalKind::FixIssueGroupInCloud,
-                &change,
-                &work,
-                verdict,
-                risk_score,
-                now,
+                env,
+                &GroupProposalSpec {
+                    group_id: group.id,
+                    kind: ProposalKind::FixIssueGroupInCloud,
+                    change: &change,
+                    work: &work,
+                    verdict,
+                    risk_score,
+                },
             )
             .await?;
             proposed += 1;
@@ -749,6 +768,14 @@ pub async fn propose_for_groups(
         HashMap::new()
     };
     let dashboard = DashboardUrl::from_env(&deps.env);
+    let env = GroupProposalEnv {
+        deps,
+        dashboard: &dashboard,
+        code_tasks,
+        clouds,
+        project_id,
+        now,
+    };
     let mut proposed = 0usize;
     for group_id in capped {
         let Some(group) = by_id.get(&group_id) else {
@@ -758,16 +785,11 @@ pub async fn propose_for_groups(
             continue;
         }
         match propose_for_group(
-            deps,
-            &dashboard,
-            code_tasks,
-            clouds,
-            project_id,
+            &env,
             group,
             rules.as_deref(),
             &category_of,
             switches.require_two_approvals,
-            now,
         )
         .await
         {

@@ -3,6 +3,7 @@
 use super::*;
 use crate::security_data_hooks::security_block_rules::Action;
 use http::Method;
+use ou_security_connectors::cloudflare::blocking::{is_busy_error_message, is_limit_error_message};
 use ou_security_connectors::transport::{ConnectorTransport, HttpRequest, HttpResponse};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -787,19 +788,8 @@ pub(super) fn classify_cf_error(
             .join("; ")
     };
 
-    let lower = joined.to_lowercase();
-    let is_busy = (lower.contains("pending")
-        || lower.contains("outstanding")
-        || lower.contains("in progress"))
-        && (lower.contains("operation") || lower.contains("bulk"));
-    let is_limit = !lower.contains("rate limit")
-        && (lower.contains("exceed")
-            || lower.contains("maximum number")
-            || lower.contains("quota")
-            || lower.contains("limit reached")
-            || lower.contains("too many lists")
-            || lower.contains("too many items")
-            || lower.contains("too many rules"));
+    let is_busy = is_busy_error_message(&joined);
+    let is_limit = is_limit_error_message(&joined);
 
     let kind = if resp.status == 429 {
         CfErrorKind::RateLimited

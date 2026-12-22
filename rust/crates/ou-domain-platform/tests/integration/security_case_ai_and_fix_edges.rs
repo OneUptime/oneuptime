@@ -36,7 +36,8 @@ use ou_domain_platform::security_case_ai_hold_words::{
 use ou_domain_platform::security_case_ai_response::{
     approve_action, decline_action, get_case_not_started_reason, get_not_started_reason,
     hand_to_people, read_asked_action, start_due_looks, start_for_person, stop_every_case,
-    ResponseNotStartedCode, ResponseStartResult,
+    AiActionDecision, HandOffRequest, ResponseNotStartedCode, ResponseStartResult,
+    StartLookRequest,
 };
 use ou_domain_platform::security_playbook_ai_fix::{
     fix_data_security_case, fix_telemetry_exceptions, PlaybookExceptionToFix,
@@ -970,16 +971,16 @@ async fn live_pg_ai_hold_response_and_playbook_ai_fix_lifecycle() -> TestResult 
     .execute(&pool)
     .await?;
 
-    let started = start_for_person(
-        &pool,
-        &service,
-        &env,
-        None,
-        project,
-        c2,
-        "OneUptime AI",
+    let started = start_for_person(&StartLookRequest {
+        pool: &pool,
+        service: &service,
+        env: &env,
+        project_llm: None,
+        project_id: project,
+        case_id: c2,
+        ai_name: "OneUptime AI",
         now,
-    )
+    })
     .await;
     assert!(matches!(started, ResponseStartResult::Started { .. }));
     assert_eq!(
@@ -998,16 +999,16 @@ async fn live_pg_ai_hold_response_and_playbook_ai_fix_lifecycle() -> TestResult 
     assert!(stopped >= 1);
     // Idempotent second hand_to_people returns false
     assert!(
-        !hand_to_people(
-            &pool,
-            &service,
-            project,
-            c2,
-            "TakenOver",
-            Some(person),
-            "OneUptime AI",
-            now
-        )
+        !hand_to_people(&HandOffRequest {
+            pool: &pool,
+            service: &service,
+            project_id: project,
+            case_id: c2,
+            reason: "TakenOver",
+            by_user_id: Some(person),
+            ai_name: "OneUptime AI",
+            now,
+        })
         .await?
     );
 
@@ -1049,15 +1050,17 @@ async fn live_pg_ai_hold_response_and_playbook_ai_fix_lifecycle() -> TestResult 
         .await
         .map_err(|e| format!("{e:?}"))?;
     approve_action(
-        &pool,
-        &service,
-        project,
-        c2,
-        &a1,
+        &AiActionDecision {
+            pool: &pool,
+            service: &service,
+            project_id: project,
+            case_id: c2,
+            action: &a1,
+            decided_by_user_id: Some(person),
+            ai_name: "OneUptime AI",
+            now,
+        },
         &InteractionProps::root(),
-        Some(person),
-        "OneUptime AI",
-        now,
     )
     .await
     .map_err(|e| format!("{e:?}"))?;
@@ -1065,15 +1068,17 @@ async fn live_pg_ai_hold_response_and_playbook_ai_fix_lifecycle() -> TestResult 
         .await
         .map_err(|e| format!("{e:?}"))?;
     approve_action(
-        &pool,
-        &service,
-        project,
-        c2,
-        &a2,
+        &AiActionDecision {
+            pool: &pool,
+            service: &service,
+            project_id: project,
+            case_id: c2,
+            action: &a2,
+            decided_by_user_id: Some(person),
+            ai_name: "OneUptime AI",
+            now,
+        },
         &InteractionProps::root(),
-        Some(person),
-        "OneUptime AI",
-        now,
     )
     .await
     .map_err(|e| format!("{e:?}"))?;
@@ -1085,31 +1090,33 @@ async fn live_pg_ai_hold_response_and_playbook_ai_fix_lifecycle() -> TestResult 
         .await
         .map_err(|e| format!("{e:?}"))?;
     assert!(approve_action(
-        &pool,
-        &service,
-        project,
-        c2,
-        &a3,
+        &AiActionDecision {
+            pool: &pool,
+            service: &service,
+            project_id: project,
+            case_id: c2,
+            action: &a3,
+            decided_by_user_id: Some(person),
+            ai_name: "OneUptime AI",
+            now,
+        },
         &InteractionProps::root(),
-        Some(person),
-        "OneUptime AI",
-        now
     )
     .await
     .is_err());
     let a4 = read_asked_action(&pool, project, c2, act_dec)
         .await
         .map_err(|e| format!("{e:?}"))?;
-    decline_action(
-        &pool,
-        &service,
-        project,
-        c2,
-        &a4,
-        Some(person),
-        "OneUptime AI",
+    decline_action(&AiActionDecision {
+        pool: &pool,
+        service: &service,
+        project_id: project,
+        case_id: c2,
+        action: &a4,
+        decided_by_user_id: Some(person),
+        ai_name: "OneUptime AI",
         now,
-    )
+    })
     .await
     .map_err(|e| format!("{e:?}"))?;
     // Missing action returns NotFound

@@ -11,8 +11,13 @@ use crate::security_data_hooks::security_block_rules::{value_key, Action, Indica
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, TimeZone, Utc};
 use http::Method;
-use ou_security_connectors::response_http::{describe_wait, failure, send, REQUEST_TIMEOUT};
-use ou_security_connectors::transport::{ConnectorTransport, HttpRequest, HttpResponse};
+use ou_security_connectors::containment::crowdstrike::{
+    base_url_for_cloud as falcon_base_url_for_cloud, falcon_quoted_value as falcon_quoted,
+};
+use ou_security_connectors::response_http::{
+    failure, falcon_retry_after_wait, request_oauth_token, send_bearer_json,
+};
+use ou_security_connectors::transport::{ConnectorTransport, HttpResponse};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -43,22 +48,10 @@ const CROWDSTRIKE_IOC_SCOPE_HINT: &str =
     "The connection's API client needs the IOC Management: Read and Write scopes.";
 
 fn falcon_base_url(cloud: &str) -> Result<String, String> {
-    let host = match cloud {
-        "us-1" | "" => "https://api.crowdstrike.com",
-        "us-2" => "https://api.us-2.crowdstrike.com",
-        "eu-1" => "https://api.eu-1.crowdstrike.com",
-        "us-gov-1" => "https://api.laggar.gcw.crowdstrike.com",
-        other => {
-            return Err(format!(
-                "The connection's Falcon cloud \"{other}\" is not one OneUptime knows."
-            ));
-        }
-    };
-    Ok(host.to_string())
-}
-
-fn falcon_quoted(value: &str) -> String {
-    format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+    let normalized = if cloud.is_empty() { "us-1" } else { cloud };
+    falcon_base_url_for_cloud(normalized).ok_or_else(|| {
+        format!("The connection's Falcon cloud \"{cloud}\" is not one OneUptime knows.")
+    })
 }
 
 fn falcon_ioc_type(kind: IndicatorType) -> Option<&'static str> {
@@ -77,16 +70,6 @@ fn read_falcon_time(val: Option<&Value>) -> Option<DateTime<Utc>> {
     } else {
         Some(parsed)
     }
-}
-
-fn read_falcon_retry_after(response: &HttpResponse, now: DateTime<Utc>) -> Option<String> {
-    let raw = response.header("x-ratelimit-retryafter")?;
-    let epoch_secs = raw.trim().parse::<f64>().ok()?;
-    if !epoch_secs.is_finite() || epoch_secs <= 0.0 {
-        return None;
-    }
-    let wait = (epoch_secs - (now.timestamp_millis() as f64 / 1000.0)).max(1.0);
-    Some(describe_wait(wait))
 }
 
 #[derive(Debug, Clone)]
@@ -160,33 +143,19 @@ impl CrowdStrikeIocClient {
         if let Some(tok) = self.access_token.lock().await.clone() {
             return Ok(tok);
         }
-        let step = "CrowdStrike Falcon token request";
-        let request = HttpRequest::new(
-            Method::POST,
-            format!("{}/oauth2/token", self.base_url),
-            REQUEST_TIMEOUT,
-        )
-        .header("Accept", "application/json")
-        .form(&[
-            ("client_id", self.client_id.as_str()),
-            ("client_secret", self.client_secret.as_str()),
-        ]);
         let secrets = [self.client_secret.as_str()];
-        let response = send(self.transport.as_ref(), request, step, &secrets)
-            .await
-            .map_err(|e| DestinationError::plain(e.message()))?;
-        if !response.is_success() {
-            return Err(DestinationError::plain(
-                failure(step, &response, &secrets, None).message(),
-            ));
-        }
-        let body: Value = serde_json::from_str(&response.body_text).unwrap_or(Value::Null);
-        let token = body
-            .get("access_token")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| DestinationError::plain(format!("{step} returned no access_token.")))?
-            .to_string();
+        let token = request_oauth_token(
+            self.transport.as_ref(),
+            format!("{}/oauth2/token", self.base_url),
+            &[
+                ("client_id", self.client_id.as_str()),
+                ("client_secret", self.client_secret.as_str()),
+            ],
+            "CrowdStrike Falcon token request",
+            &secrets,
+        )
+        .await
+        .map_err(|e| DestinationError::plain(e.message()))?;
         *self.access_token.lock().await = Some(token.clone());
         Ok(token)
     }
@@ -199,22 +168,24 @@ impl CrowdStrikeIocClient {
         body: Option<String>,
     ) -> Result<(HttpResponse, String), DestinationError> {
         let token = self.access_token().await?;
-        let mut request = HttpRequest::new(method, url, REQUEST_TIMEOUT)
-            .header("Authorization", format!("Bearer {token}"))
-            .header("Accept", "application/json");
-        if let Some(json_body) = body {
-            request = request.json(json_body);
-        }
         let secrets = [self.client_secret.as_str(), token.as_str()];
-        let response = send(self.transport.as_ref(), request, step, &secrets)
-            .await
-            .map_err(|e| DestinationError::plain(e.message()))?;
+        let response = send_bearer_json(
+            self.transport.as_ref(),
+            step,
+            method,
+            url,
+            &token,
+            body,
+            &secrets,
+        )
+        .await
+        .map_err(|e| DestinationError::plain(e.message()))?;
         Ok((response, token))
     }
 
     fn ioc_failure(&self, step: &str, response: &HttpResponse, token: &str) -> DestinationError {
         if response.status == 429 {
-            let wait = read_falcon_retry_after(response, Utc::now())
+            let wait = falcon_retry_after_wait(response, Utc::now())
                 .map(|w| format!(", which asked OneUptime to wait {w}"))
                 .unwrap_or_default();
             return DestinationError::plain(format!(

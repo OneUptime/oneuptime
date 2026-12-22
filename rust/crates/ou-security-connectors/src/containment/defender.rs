@@ -8,8 +8,9 @@
 //! - `POST {api}/api/machines/{id}/unisolate` (`{ Comment }`)
 
 use super::{encode_uri_component, odata_quoted_value, DefenderIsolationType};
-use crate::response_http::{failure, send, REQUEST_TIMEOUT};
-use crate::transport::{ConnectorTransport, HttpRequest, HttpResponse};
+use crate::microsoft::{GOVERNMENT_LOGIN, PUBLIC_LOGIN};
+use crate::response_http::{failure, request_oauth_token, send_bearer_json};
+use crate::transport::{ConnectorTransport, HttpResponse};
 use crate::ConnectorError;
 use chrono::{DateTime, Utc};
 use http::Method;
@@ -19,22 +20,27 @@ use std::fmt;
 use std::sync::Arc;
 use url::form_urlencoded;
 
-#[derive(Debug, Clone, Copy)]
-struct CloudEndpoints {
-    login_host: &'static str,
-    api_host: &'static str,
-    resource: &'static str,
+/// Official Microsoft Defender for Endpoint OAuth2 + API hosts for a Microsoft cloud.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DefenderCloudEndpoints {
+    /// Entra ID login host (`https://login.microsoftonline.com` or `.us`).
+    pub login_host: &'static str,
+    /// Defender API host (`https://api.security.microsoft.com` or gov).
+    pub api_host: &'static str,
+    /// OAuth2 resource / scope prefix.
+    pub resource: &'static str,
 }
 
-fn endpoints_for(cloud: &str) -> Option<CloudEndpoints> {
+/// Resolves official Defender for Endpoint hosts for `cloud` (`"public"` or `"usgov"`).
+pub fn defender_cloud_endpoints(cloud: &str) -> Option<DefenderCloudEndpoints> {
     match cloud {
-        "public" => Some(CloudEndpoints {
-            login_host: "https://login.microsoftonline.com",
+        "public" => Some(DefenderCloudEndpoints {
+            login_host: PUBLIC_LOGIN,
             api_host: "https://api.security.microsoft.com",
             resource: "https://api.securitycenter.microsoft.com",
         }),
-        "usgov" => Some(CloudEndpoints {
-            login_host: "https://login.microsoftonline.us",
+        "usgov" => Some(DefenderCloudEndpoints {
+            login_host: GOVERNMENT_LOGIN,
             api_host: "https://api-gov.securitycenter.microsoft.us",
             resource: "https://api-gov.securitycenter.microsoft.us",
         }),
@@ -67,7 +73,7 @@ pub struct DefenderIsolationState {
 
 /// Microsoft Defender for Endpoint client for device isolation & release.
 pub struct DefenderResponseClient {
-    endpoints: CloudEndpoints,
+    endpoints: DefenderCloudEndpoints,
     tenant_id: String,
     client_id: String,
     client_secret: String,
@@ -96,7 +102,7 @@ impl DefenderResponseClient {
         cloud: &str,
         transport: Arc<dyn ConnectorTransport>,
     ) -> Result<Self, ConnectorError> {
-        let Some(endpoints) = endpoints_for(cloud) else {
+        let Some(endpoints) = defender_cloud_endpoints(cloud) else {
             return Err(ConnectorError::new(format!(
                 "The connection's Microsoft cloud \"{cloud}\" is not one OneUptime knows."
             )));
@@ -120,36 +126,27 @@ impl DefenderResponseClient {
         if let Some(token) = self.access_token.lock().clone() {
             return Ok(token);
         }
-        let step = "Microsoft Defender token request";
         let url = format!(
             "{}/{}/oauth2/v2.0/token",
             self.endpoints.login_host,
             encode_uri_component(&self.tenant_id)
         );
         let scope = format!("{}/.default", self.endpoints.resource);
-        let req = HttpRequest::new(Method::POST, url, REQUEST_TIMEOUT)
-            .header("Accept", "application/json")
-            .form(&[
+        let secrets = self.secrets();
+        let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
+        let token = request_oauth_token(
+            self.transport.as_ref(),
+            url,
+            &[
                 ("grant_type", "client_credentials"),
                 ("client_id", self.client_id.as_str()),
                 ("client_secret", self.client_secret.as_str()),
                 ("scope", scope.as_str()),
-            ]);
-        let secrets = self.secrets();
-        let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
-        let resp = send(self.transport.as_ref(), req, step, &secret_refs).await?;
-        if !resp.is_success() {
-            return Err(failure(step, &resp, &secret_refs, None));
-        }
-        let token = serde_json::from_str::<Value>(&resp.body_text)
-            .ok()
-            .and_then(|v| {
-                v.get("access_token")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| ConnectorError::new(format!("{step} returned no access_token.")))?;
+            ],
+            "Microsoft Defender token request",
+            &secret_refs,
+        )
+        .await?;
         *self.access_token.lock() = Some(token.clone());
         Ok(token)
     }
@@ -162,15 +159,18 @@ impl DefenderResponseClient {
         body: Option<String>,
     ) -> Result<HttpResponse, ConnectorError> {
         let token = self.get_access_token().await?;
-        let mut req = HttpRequest::new(method, url, REQUEST_TIMEOUT)
-            .header("Authorization", format!("Bearer {token}"))
-            .header("Accept", "application/json");
-        if let Some(payload) = body {
-            req = req.json(payload);
-        }
         let secrets = self.secrets();
         let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
-        send(self.transport.as_ref(), req, step, &secret_refs).await
+        send_bearer_json(
+            self.transport.as_ref(),
+            step,
+            method,
+            url,
+            &token,
+            body,
+            &secret_refs,
+        )
+        .await
     }
 
     /// Finds machines matching `hostname` (exact DNS name or `<hostname>.<domain>`).

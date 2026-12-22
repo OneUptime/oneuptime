@@ -12,15 +12,19 @@ pub use destination::*;
 use crate::security_data_hooks::network_address_block::AddressFamily;
 use crate::security_data_hooks::security_block_rules::{read_asn, read_value, Action};
 use chrono::DateTime;
+use ou_security_connectors::cloudflare::blocking::{
+    CloudflarePlan as ConnectorCloudflarePlan, ACCESS_RULES_EDIT_PERMISSION,
+    CLOUDFLARE_API_BASE as DEFAULT_API_BASE, CUSTOM_RULES_PHASE, LIST_DESCRIPTION_START,
+    LIST_EDIT_PERMISSION, MAX_ZONE_PAGES, WAF_EDIT_PERMISSION,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 use uuid::Uuid;
 
-pub(super) const DEFAULT_API_BASE: &str = "https://api.cloudflare.com/client/v4";
+pub use ou_security_connectors::cloudflare::blocking::read_list_project_id;
+
 pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-pub(super) const CUSTOM_RULES_PHASE: &str = "http_request_firewall_custom";
-pub(super) const LIST_DESCRIPTION_START: &str = "Managed by OneUptime project ";
 pub(super) const RULE_DESCRIPTION: &str =
     "Managed by OneUptime: addresses blocked from security cases. Change them in OneUptime.";
 
@@ -36,12 +40,6 @@ pub(super) const CLOUDFLARE_MAX_ITEMS_READ: usize = 500_000;
 pub(super) const CLOUDFLARE_ACCESS_RULES_PER_ACCOUNT: usize = 50_000;
 pub(super) const CLOUDFLARE_OPERATION_WAIT_MS: u64 = 30_000;
 pub(super) const CLOUDFLARE_BUSY_WAIT_MS: u64 = 30_000;
-pub(super) const MAX_ZONE_PAGES: u64 = 4;
-
-pub(super) const LIST_EDIT_PERMISSION: &str = "Account > Account Filter Lists > Edit";
-pub(super) const WAF_EDIT_PERMISSION: &str = "Zone > Zone WAF > Edit";
-pub(super) const ACCESS_RULES_EDIT_PERMISSION: &str =
-    "Account > Account Firewall Access Rules > Edit";
 
 pub(super) const ADDRESS_ACTIONS: [Action; 2] = [Action::Block, Action::Challenge];
 
@@ -82,14 +80,6 @@ pub(super) fn list_description(project_id: Uuid) -> String {
     )
 }
 
-/// Extracts the owning project UUID from a Cloudflare list description.
-pub fn read_list_project_id(description: &str) -> Option<String> {
-    let trimmed = description.trim();
-    let rest = trimmed.strip_prefix(LIST_DESCRIPTION_START)?;
-    let candidate = rest.split(':').next()?.trim().to_lowercase();
-    (candidate.len() == 36 && Uuid::parse_str(&candidate).is_ok()).then_some(candidate)
-}
-
 /// Whether a list item comment or access rule note belongs to OneUptime.
 pub fn is_oneuptime_comment(comment: &str) -> bool {
     let trimmed = comment.trim();
@@ -128,37 +118,30 @@ pub enum CloudflarePlan {
 }
 
 impl CloudflarePlan {
-    pub(super) fn from_legacy_id(id: &str) -> Self {
-        match id.trim().to_lowercase().as_str() {
-            "pro" => Self::Pro,
-            "business" => Self::Business,
-            "enterprise" => Self::Enterprise,
-            _ => Self::Free,
+    pub(super) const fn to_connector_plan(self) -> ConnectorCloudflarePlan {
+        match self {
+            Self::Free => ConnectorCloudflarePlan::Free,
+            Self::Pro => ConnectorCloudflarePlan::Pro,
+            Self::Business => ConnectorCloudflarePlan::Business,
+            Self::Enterprise => ConnectorCloudflarePlan::Enterprise,
         }
     }
 
-    pub(super) const fn lists_limit(self) -> usize {
-        match self {
-            Self::Free => 1,
-            Self::Pro | Self::Business => 10,
-            Self::Enterprise => 1_000,
+    pub(super) fn from_legacy_id(id: &str) -> Self {
+        match ConnectorCloudflarePlan::read(id) {
+            ConnectorCloudflarePlan::Free => Self::Free,
+            ConnectorCloudflarePlan::Pro => Self::Pro,
+            ConnectorCloudflarePlan::Business => Self::Business,
+            ConnectorCloudflarePlan::Enterprise => Self::Enterprise,
         }
     }
 
     pub(super) const fn list_items_limit(self) -> usize {
-        match self {
-            Self::Free | Self::Pro | Self::Business => 10_000,
-            Self::Enterprise => 500_000,
-        }
+        self.to_connector_plan().list_items_limit()
     }
 
     pub(super) const fn custom_rules_per_zone(self) -> usize {
-        match self {
-            Self::Free => 5,
-            Self::Pro => 20,
-            Self::Business => 100,
-            Self::Enterprise => 1_000,
-        }
+        self.to_connector_plan().custom_rules_per_zone()
     }
 }
 

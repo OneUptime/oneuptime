@@ -505,7 +505,7 @@ pub(super) async fn write_case_feed_pg(
     markdown: &str,
     user_id: Option<Uuid>,
 ) {
-    let _ = sqlx::query(
+    if let Err(error) = sqlx::query(
         r#"INSERT INTO "SecurityCaseFeed" (
                "_id", "createdAt", "updatedAt", "version", "projectId", "securityCaseId",
                "feedInfoInMarkdown", "securityCaseFeedEventType", "displayColor", "postedAt",
@@ -520,7 +520,16 @@ pub(super) async fn write_case_feed_pg(
     .bind(event_type)
     .bind(user_id)
     .execute(pool)
-    .await;
+    .await
+    {
+        tracing::warn!(
+            %project_id,
+            %case_id,
+            event_type,
+            %error,
+            "SecurityCaseFeed: could not write feed item"
+        );
+    }
 }
 
 mod blocklist_feed;

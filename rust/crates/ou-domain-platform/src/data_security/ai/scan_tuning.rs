@@ -11,7 +11,8 @@ use super::engine::read_switches;
 use super::owners::actions::{ChangeMade, Maker};
 use super::owners::writes::holds_any_of;
 use super::plan::{
-    without_asking_verdict, Autonomy, ChangeFacts, ChangeSafety, ProposalKind, WorkDecision,
+    without_asking_verdict, Autonomy, ChangeFacts, ChangeSafety, ProposalKind,
+    WithoutAskingVerdict, WorkDecision,
 };
 use super::proposals::{propose, PlannedChange, Proposal};
 use crate::data_observability::data_type_catalog::DATA_TYPE_CATALOG;
@@ -740,6 +741,247 @@ fn row_to_tuning_finding(row: &sqlx::postgres::PgRow) -> Option<TuningFinding> {
     })
 }
 
+async fn propose_disabled_data_types(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    dismissed: &[TuningFinding],
+    work: &WorkDecision,
+    verdict: WithoutAskingVerdict,
+    now: DateTime<Utc>,
+) -> Option<usize> {
+    let pool = &deps.pool;
+    let disabled_raw: Option<Option<Value>> = match sqlx::query_scalar(
+        r#"SELECT "disabledDataTypeIds" FROM "DataSecuritySetting"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(raw) => raw,
+        Err(error) => {
+            tracing::error!(
+                "DataSecurity tuning: could not read settings of project {project_id}: {error}"
+            );
+            return None;
+        }
+    };
+    let disabled: HashSet<String> = read_string_list(disabled_raw.flatten().as_ref())
+        .into_iter()
+        .collect();
+
+    let mut marks: HashMap<&str, (usize, HashSet<&str>)> = HashMap::new();
+    for f in dismissed {
+        if built_in_data_type_name(&f.data_type_id).is_none() {
+            continue;
+        }
+        let entry = marks
+            .entry(f.data_type_id.as_str())
+            .or_insert_with(|| (0, HashSet::new()));
+        entry.0 += 1;
+        entry.1.insert(f.data_store_id.as_str());
+    }
+
+    let mut type_findings: Vec<TuningFinding> = Vec::new();
+    for (data_type_id, (count, stores)) in marks {
+        if disabled.contains(data_type_id)
+            || count < MIN_FINDINGS_TO_TURN_OFF
+            || stores.len() < MIN_STORES_TO_TURN_OFF
+        {
+            continue;
+        }
+        let rows = match sqlx::query(
+            r#"SELECT "_id", "dataStoreId", "dataTypeId", "location", "locationKind",
+                      "isSuppressed", "isAiSuggested"
+               FROM "DataStoreFinding"
+               WHERE "projectId" = $1 AND "dataTypeId" = $2 AND "deletedAt" IS NULL
+               LIMIT $3"#,
+        )
+        .bind(project_id)
+        .bind(data_type_id)
+        .bind(MAX_FINDINGS_READ_PER_CANDIDATE)
+        .fetch_all(pool)
+        .await
+        {
+            Ok(rows) => rows,
+            Err(_) => continue,
+        };
+        // More than one read holds: never guess "every finding".
+        if rows.len() >= MAX_FINDINGS_READ_PER_CANDIDATE as usize {
+            continue;
+        }
+        type_findings.extend(rows.iter().filter_map(row_to_tuning_finding));
+    }
+
+    let mut proposed = 0usize;
+    for candidate in get_data_types_to_turn_off(&type_findings, &disabled)
+        .into_iter()
+        .take(MAX_TURN_OFF_PROPOSALS_PER_RUN)
+    {
+        let change = plan_turn_off_data_type(&TurnOffDataTypePlan {
+            data_type_id: candidate.data_type_id.clone(),
+            data_type_name: built_in_data_type_name(&candidate.data_type_id)
+                .unwrap_or_default()
+                .to_string(),
+            findings: candidate.findings,
+            stores: candidate.stores,
+        });
+        if let Ok(entry) = propose(
+            deps,
+            Proposal {
+                project_id,
+                issue: None,
+                data_store_id: None,
+                group_id: None,
+                kind: ProposalKind::TurnOffDataType,
+                change: &change,
+                work,
+                verdict,
+                risk_score: Some(candidate.findings.min(100) as i64),
+                now,
+                code_tasks: None,
+                clouds: None,
+            },
+        )
+        .await
+        {
+            if entry.reason == DecisionReason::Proposed {
+                proposed += 1;
+            }
+        }
+    }
+    Some(proposed)
+}
+
+async fn propose_location_exclusions(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    dismissed: &[TuningFinding],
+    work: &WorkDecision,
+    verdict: WithoutAskingVerdict,
+    now: DateTime<Utc>,
+) -> usize {
+    let pool = &deps.pool;
+    let mut places: HashMap<String, (&str, &str, usize)> = HashMap::new();
+    for f in dismissed {
+        let key = format!("{}|{}", f.data_store_id, f.location);
+        let entry = places
+            .entry(key)
+            .or_insert((f.data_store_id.as_str(), f.location.as_str(), 0));
+        entry.2 += 1;
+    }
+    let place_candidates: Vec<(&str, &str)> = places
+        .into_values()
+        .filter(|(store_id, _, count)| *count >= MIN_FINDINGS_TO_EXCLUDE && is_js_uuid(store_id))
+        .map(|(store_id, location, _)| (store_id, location))
+        .collect();
+
+    if place_candidates.is_empty() {
+        return 0;
+    }
+
+    let store_uuids: Vec<Uuid> = place_candidates
+        .iter()
+        .map(|(id, _)| *id)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .filter_map(|id| Uuid::parse_str(id).ok())
+        .collect();
+    type StoreScanRow = (Uuid, Option<String>, Option<String>, Option<Value>);
+    let store_rows: Vec<StoreScanRow> = match sqlx::query_as(
+        r#"SELECT "_id", "name", "kind", "scanExclusions" FROM "DataStore"
+               WHERE "projectId" = $1 AND COALESCE("isArchived", false) = false
+                 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(&store_uuids)
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(_) => return 0,
+    };
+    let mut store_infos: HashMap<String, TuningStoreInfo> = HashMap::new();
+    let mut store_names: HashMap<String, (Uuid, String)> = HashMap::new();
+    for (id, name, kind, exclusions) in store_rows {
+        let key = id.to_string().to_lowercase();
+        store_infos.insert(
+            key.clone(),
+            TuningStoreInfo {
+                kind: kind.unwrap_or_default(),
+                scan_exclusions: read_string_list(exclusions.as_ref()),
+            },
+        );
+        store_names.insert(key, (id, name.unwrap_or_default()));
+    }
+
+    let mut place_findings: Vec<TuningFinding> = Vec::new();
+    for (store_id, location) in place_candidates {
+        let Some((store_uuid, _)) = store_names.get(store_id) else {
+            continue;
+        };
+        if let Ok(rows) = sqlx::query(
+            r#"SELECT "_id", "dataStoreId", "dataTypeId", "location", "locationKind",
+                      "isSuppressed", "isAiSuggested"
+               FROM "DataStoreFinding"
+               WHERE "projectId" = $1 AND "dataStoreId" = $2 AND "location" = $3
+                 AND "deletedAt" IS NULL
+               LIMIT $4"#,
+        )
+        .bind(project_id)
+        .bind(*store_uuid)
+        .bind(location)
+        .bind(MAX_FINDINGS_READ_PER_CANDIDATE)
+        .fetch_all(pool)
+        .await
+        {
+            place_findings.extend(rows.iter().filter_map(row_to_tuning_finding));
+        }
+    }
+
+    let mut proposed = 0usize;
+    for candidate in get_locations_to_exclude(&place_findings, &store_infos)
+        .into_iter()
+        .take(MAX_EXCLUSION_PROPOSALS_PER_RUN)
+    {
+        let Some((store_uuid, store_name)) = store_names.get(&candidate.data_store_id) else {
+            continue;
+        };
+        let change = plan_add_scan_exclusion(&AddScanExclusionPlan {
+            data_store_id: candidate.data_store_id.clone(),
+            store_name: store_name.clone(),
+            location: candidate.location.clone(),
+            exclusion: candidate.exclusion.clone(),
+            findings: candidate.findings,
+            data_type_ids: candidate.data_type_ids.clone(),
+        });
+        if let Ok(entry) = propose(
+            deps,
+            Proposal {
+                project_id,
+                issue: None,
+                data_store_id: Some(*store_uuid),
+                group_id: None,
+                kind: ProposalKind::AddScanExclusion,
+                change: &change,
+                work,
+                verdict,
+                risk_score: Some(candidate.findings.min(100) as i64),
+                now,
+                code_tasks: None,
+                clouds: None,
+            },
+        )
+        .await
+        {
+            if entry.reason == DecisionReason::Proposed {
+                proposed += 1;
+            }
+        }
+    }
+    proposed
+}
+
 /// `DataSecurityScanTuning.proposeForProject` (`DataSecurity:TuneScans`).
 pub async fn propose_scan_tuning_for_project(
     deps: &ExecutorDeps,
@@ -811,223 +1053,16 @@ pub async fn propose_scan_tuning_for_project(
     });
 
     // 1. Propose built-in data types to turn off.
-    let disabled_raw: Option<Option<Value>> = match sqlx::query_scalar(
-        r#"SELECT "disabledDataTypeIds" FROM "DataSecuritySetting"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    {
-        Ok(raw) => raw,
-        Err(error) => {
-            tracing::error!(
-                "DataSecurity tuning: could not read settings of project {project_id}: {error}"
-            );
-            return outcome;
-        }
+    let Some(types_proposed) =
+        propose_disabled_data_types(deps, project_id, &dismissed, &work, verdict, now).await
+    else {
+        return outcome;
     };
-    let disabled: HashSet<String> = read_string_list(disabled_raw.flatten().as_ref())
-        .into_iter()
-        .collect();
-
-    let mut marks: HashMap<&str, (usize, HashSet<&str>)> = HashMap::new();
-    for f in &dismissed {
-        if built_in_data_type_name(&f.data_type_id).is_none() {
-            continue;
-        }
-        let entry = marks
-            .entry(f.data_type_id.as_str())
-            .or_insert_with(|| (0, HashSet::new()));
-        entry.0 += 1;
-        entry.1.insert(f.data_store_id.as_str());
-    }
-
-    let mut type_findings: Vec<TuningFinding> = Vec::new();
-    for (data_type_id, (count, stores)) in marks {
-        if disabled.contains(data_type_id)
-            || count < MIN_FINDINGS_TO_TURN_OFF
-            || stores.len() < MIN_STORES_TO_TURN_OFF
-        {
-            continue;
-        }
-        let rows = match sqlx::query(
-            r#"SELECT "_id", "dataStoreId", "dataTypeId", "location", "locationKind",
-                      "isSuppressed", "isAiSuggested"
-               FROM "DataStoreFinding"
-               WHERE "projectId" = $1 AND "dataTypeId" = $2 AND "deletedAt" IS NULL
-               LIMIT $3"#,
-        )
-        .bind(project_id)
-        .bind(data_type_id)
-        .bind(MAX_FINDINGS_READ_PER_CANDIDATE)
-        .fetch_all(pool)
-        .await
-        {
-            Ok(rows) => rows,
-            Err(_) => continue,
-        };
-        // More than one read holds: never guess "every finding".
-        if rows.len() >= MAX_FINDINGS_READ_PER_CANDIDATE as usize {
-            continue;
-        }
-        type_findings.extend(rows.iter().filter_map(row_to_tuning_finding));
-    }
-
-    for candidate in get_data_types_to_turn_off(&type_findings, &disabled)
-        .into_iter()
-        .take(MAX_TURN_OFF_PROPOSALS_PER_RUN)
-    {
-        let change = plan_turn_off_data_type(&TurnOffDataTypePlan {
-            data_type_id: candidate.data_type_id.clone(),
-            data_type_name: built_in_data_type_name(&candidate.data_type_id)
-                .unwrap_or_default()
-                .to_string(),
-            findings: candidate.findings,
-            stores: candidate.stores,
-        });
-        if let Ok(entry) = propose(
-            deps,
-            Proposal {
-                project_id,
-                issue: None,
-                data_store_id: None,
-                group_id: None,
-                kind: ProposalKind::TurnOffDataType,
-                change: &change,
-                work: &work,
-                verdict,
-                risk_score: Some(candidate.findings.min(100) as i64),
-                now,
-                code_tasks: None,
-                clouds: None,
-            },
-        )
-        .await
-        {
-            if entry.reason == DecisionReason::Proposed {
-                outcome.types_proposed += 1;
-            }
-        }
-    }
+    outcome.types_proposed = types_proposed;
 
     // 2. Propose store locations to exclude.
-    let mut places: HashMap<String, (&str, &str, usize)> = HashMap::new();
-    for f in &dismissed {
-        let key = format!("{}|{}", f.data_store_id, f.location);
-        let entry = places
-            .entry(key)
-            .or_insert((f.data_store_id.as_str(), f.location.as_str(), 0));
-        entry.2 += 1;
-    }
-    let place_candidates: Vec<(&str, &str)> = places
-        .into_values()
-        .filter(|(store_id, _, count)| *count >= MIN_FINDINGS_TO_EXCLUDE && is_js_uuid(store_id))
-        .map(|(store_id, location, _)| (store_id, location))
-        .collect();
-
-    if place_candidates.is_empty() {
-        return outcome;
-    }
-
-    let store_uuids: Vec<Uuid> = place_candidates
-        .iter()
-        .map(|(id, _)| *id)
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .filter_map(|id| Uuid::parse_str(id).ok())
-        .collect();
-    type StoreScanRow = (Uuid, Option<String>, Option<String>, Option<Value>);
-    let store_rows: Vec<StoreScanRow> = match sqlx::query_as(
-        r#"SELECT "_id", "name", "kind", "scanExclusions" FROM "DataStore"
-               WHERE "projectId" = $1 AND COALESCE("isArchived", false) = false
-                 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(&store_uuids)
-    .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(_) => return outcome,
-    };
-    let mut store_infos: HashMap<String, TuningStoreInfo> = HashMap::new();
-    let mut store_names: HashMap<String, (Uuid, String)> = HashMap::new();
-    for (id, name, kind, exclusions) in store_rows {
-        let key = id.to_string().to_lowercase();
-        store_infos.insert(
-            key.clone(),
-            TuningStoreInfo {
-                kind: kind.unwrap_or_default(),
-                scan_exclusions: read_string_list(exclusions.as_ref()),
-            },
-        );
-        store_names.insert(key, (id, name.unwrap_or_default()));
-    }
-
-    let mut place_findings: Vec<TuningFinding> = Vec::new();
-    for (store_id, location) in place_candidates {
-        let Some((store_uuid, _)) = store_names.get(store_id) else {
-            continue;
-        };
-        if let Ok(rows) = sqlx::query(
-            r#"SELECT "_id", "dataStoreId", "dataTypeId", "location", "locationKind",
-                      "isSuppressed", "isAiSuggested"
-               FROM "DataStoreFinding"
-               WHERE "projectId" = $1 AND "dataStoreId" = $2 AND "location" = $3
-                 AND "deletedAt" IS NULL
-               LIMIT $4"#,
-        )
-        .bind(project_id)
-        .bind(*store_uuid)
-        .bind(location)
-        .bind(MAX_FINDINGS_READ_PER_CANDIDATE)
-        .fetch_all(pool)
-        .await
-        {
-            place_findings.extend(rows.iter().filter_map(row_to_tuning_finding));
-        }
-    }
-
-    for candidate in get_locations_to_exclude(&place_findings, &store_infos)
-        .into_iter()
-        .take(MAX_EXCLUSION_PROPOSALS_PER_RUN)
-    {
-        let Some((store_uuid, store_name)) = store_names.get(&candidate.data_store_id) else {
-            continue;
-        };
-        let change = plan_add_scan_exclusion(&AddScanExclusionPlan {
-            data_store_id: candidate.data_store_id.clone(),
-            store_name: store_name.clone(),
-            location: candidate.location.clone(),
-            exclusion: candidate.exclusion.clone(),
-            findings: candidate.findings,
-            data_type_ids: candidate.data_type_ids.clone(),
-        });
-        if let Ok(entry) = propose(
-            deps,
-            Proposal {
-                project_id,
-                issue: None,
-                data_store_id: Some(*store_uuid),
-                group_id: None,
-                kind: ProposalKind::AddScanExclusion,
-                change: &change,
-                work: &work,
-                verdict,
-                risk_score: Some(candidate.findings.min(100) as i64),
-                now,
-                code_tasks: None,
-                clouds: None,
-            },
-        )
-        .await
-        {
-            if entry.reason == DecisionReason::Proposed {
-                outcome.exclusions_proposed += 1;
-            }
-        }
-    }
+    outcome.exclusions_proposed =
+        propose_location_exclusions(deps, project_id, &dismissed, &work, verdict, now).await;
 
     outcome
 }
