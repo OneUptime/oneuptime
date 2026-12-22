@@ -836,6 +836,67 @@ mod tests {
         let (resumed_sum, _) =
             run(&pool, resume, &clock, std::time::Duration::from_secs(30)).await?;
         assert!(resumed_sum.projects >= 1);
+
+        // Seed a matching NetworkEndpoint (matching MAC!) so run() executes merge_discovered_details & refresh_manufacturer
+        let ep_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "NetworkEndpoint" (
+                   "_id", "projectId", "attachedNetworkDeviceId", "macAddress", "vendor",
+                   "hostname", "lastSeenAt", "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, $3, 'aa:bb:cc:dd:ee:10', 'Verifone', 'front-pos', NOW(), NOW(), NOW(), 1)"#,
+        )
+        .bind(ep_id)
+        .bind(pid)
+        .bind(dev_id)
+        .execute(&pool)
+        .await?;
+
+        let (matched_sum, _) = run(&pool, None, &clock, std::time::Duration::from_secs(30)).await?;
+        assert!(matched_sum.updated_devices >= 1);
+
+        // Exercise WhenHeld::Wait merge_discovered_details + is_lock_contention + zero-budget cut-short + executor
+        let patch = DiscoveredDetailsPatch {
+            device_id: dev_id,
+            set: Map::from_iter([("vendor".into(), json!({"value": "Acme"}))]),
+            unset: vec!["oldKey".into()],
+        };
+        let merged = merge_discovered_details(&pool, pid, &[patch], WhenHeld::Wait).await?;
+        assert_eq!(merged, 1);
+        assert!(!is_lock_contention(&sqlx::Error::RowNotFound));
+
+        let (cut_sum, cut_cur) =
+            run(&pool, None, &clock, std::time::Duration::from_secs(0)).await?;
+        assert!(cut_sum.is_cut_short || cut_cur.is_some() || cut_sum.projects == 0);
+
+        let service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let cache: Arc<dyn ou_cache::CacheBackend> =
+            Arc::new(ou_cache::LocalCacheBackend::new(100));
+        let deps = ExecutorDeps::new(pool.clone(), service, cache);
+        let mut reg = DomainExecutorRegistry::ported_only();
+        register_executors(&mut reg, &deps);
+        let exec = SyncDiscoveredDeviceInventory {
+            deps,
+            cursor: Mutex::new(None),
+        };
+        if let Some(spec) =
+            ou_workers::catalog::find_job_spec(SYNC_DISCOVERED_DEVICE_INVENTORY, false).or_else(
+                || ou_workers::catalog::find_job_spec(SYNC_DISCOVERED_DEVICE_INVENTORY, true),
+            )
+        {
+            let ctx = WorkerJobContext::new(
+                SYNC_DISCOVERED_DEVICE_INVENTORY,
+                ou_workers::queues::QueueName::Worker,
+                json!({}),
+                ou_workers::execution::JobDeadline::with_timeout(std::time::Duration::from_secs(
+                    30,
+                )),
+            );
+            let res = exec.execute(spec, &ctx).await?;
+            assert!(res.summary.contains("Discovered devices:"));
+        }
         Ok(())
     }
 }

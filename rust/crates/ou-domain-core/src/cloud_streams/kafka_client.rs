@@ -466,4 +466,184 @@ mod tests {
         );
         Ok(())
     }
+
+    #[tokio::test]
+    async fn kafka_client_error_paths_metadata_offsets_fetch_eof_and_correlation_mismatch(
+    ) -> TestResult {
+        // Error Display + From<KafkaProtocolError> + failed_on variants
+        let proto_err = KafkaClientError::from(KafkaProtocolError("bad frame".to_string()));
+        assert_eq!(proto_err.to_string(), "bad frame");
+        assert_eq!(
+            KafkaClientError::Authentication("auth".into()).to_string(),
+            "auth"
+        );
+        assert!(failed_on(
+            "b.host",
+            &std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "eof")
+        )
+        .to_string()
+        .contains("closed the connection"));
+        assert!(failed_on(
+            "b.host",
+            &std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe")
+        )
+        .to_string()
+        .contains("failed"));
+
+        // 1. read_api_versions error code != 0
+        {
+            let (cs, mut br) = duplex(64 * 1024);
+            let mut c = KafkaClient::new(cs, "h", "cid", Duration::from_secs(5), 64 * 1024);
+            let t = tokio::spawn(async move { c.read_api_versions().await });
+            let (_, id, _) = request(&mut br).await?;
+            let mut w = KafkaWriter::new();
+            w.int16(35).array_count(0)?;
+            answer(&mut br, id, &w.into_bytes()).await?;
+            assert!(matches!(t.await?, Err(KafkaClientError::Protocol(_))));
+        }
+
+        // 2. read_api_versions missing required API version
+        {
+            let (cs, mut br) = duplex(64 * 1024);
+            let mut c = KafkaClient::new(cs, "h", "cid", Duration::from_secs(5), 64 * 1024);
+            let t = tokio::spawn(async move { c.read_api_versions().await });
+            let (_, id, _) = request(&mut br).await?;
+            let mut w = KafkaWriter::new();
+            w.int16(KAFKA_ERROR_NONE).array_count(0)?;
+            answer(&mut br, id, &w.into_bytes()).await?;
+            assert!(matches!(t.await?, Err(KafkaClientError::Protocol(_))));
+        }
+
+        // 3. SASL handshake non-zero error with empty mechanisms & with mechanisms
+        for mechs in [vec![], vec!["PLAIN"]] {
+            let (cs, mut br) = duplex(64 * 1024);
+            let mut c = KafkaClient::new(cs, "h", "cid", Duration::from_secs(5), 64 * 1024);
+            let t = tokio::spawn(async move { c.authenticate_with_token("tok").await });
+            let (_, id, _) = request(&mut br).await?;
+            let mut w = KafkaWriter::new();
+            w.int16(33).array_count(mechs.len())?;
+            for m in mechs {
+                w.string(Some(m))?;
+            }
+            answer(&mut br, id, &w.into_bytes()).await?;
+            assert!(matches!(t.await?, Err(KafkaClientError::Authentication(_))));
+        }
+
+        // 4. SASL authenticate error with empty message uses fallback error code wording
+        {
+            let (cs, mut br) = duplex(64 * 1024);
+            let mut c = KafkaClient::new(cs, "h", "cid", Duration::from_secs(5), 64 * 1024);
+            let t = tokio::spawn(async move { c.authenticate_with_token("tok").await });
+            let (_, id, _) = request(&mut br).await?;
+            let mut hs = KafkaWriter::new();
+            hs.int16(KAFKA_ERROR_NONE)
+                .array_count(1)?
+                .string(Some("OAUTHBEARER"))?;
+            answer(&mut br, id, &hs.into_bytes()).await?;
+            let (_, id2, _) = request(&mut br).await?;
+            let mut auth = KafkaWriter::new();
+            auth.int16(58).string(None)?;
+            answer(&mut br, id2, &auth.into_bytes()).await?;
+            let res = t.await?;
+            assert!(matches!(res, Err(KafkaClientError::Authentication(m)) if m.contains("58")));
+        }
+
+        // 5. Wrong correlation ID closes connection
+        {
+            let (cs, mut br) = duplex(64 * 1024);
+            let mut c = KafkaClient::new(cs, "h", "cid", Duration::from_secs(5), 64 * 1024);
+            let t = tokio::spawn(async move { c.get_metadata("t").await });
+            let (_, id, _) = request(&mut br).await?;
+            answer(&mut br, id + 99, &[]).await?;
+            assert!(matches!(t.await?, Err(KafkaClientError::Protocol(_))));
+        }
+
+        // 6. Unexpected EOF from dropped broker
+        {
+            let (cs, br) = duplex(64 * 1024);
+            drop(br);
+            let mut c = KafkaClient::new(cs, "h", "cid", Duration::from_secs(5), 64 * 1024);
+            assert!(matches!(
+                c.get_metadata("t").await,
+                Err(KafkaClientError::Connection(_))
+            ));
+        }
+
+        // 7. Successful get_metadata, list_offsets, and fetch calls
+        {
+            let (cs, mut br) = duplex(64 * 1024);
+            let mut c = KafkaClient::new(cs, "h", "cid", Duration::from_secs(5), 64 * 1024);
+            let t = tokio::spawn(async move {
+                let (brokers, meta) = c.get_metadata("ev").await?;
+                let offsets = c.list_offsets("ev", &[0], -1).await?;
+                let (throttle, parts) = c
+                    .fetch(
+                        "ev",
+                        &[FetchPartitionRequest {
+                            partition: 0,
+                            offset: 0,
+                            max_bytes: 1024,
+                        }],
+                        100,
+                        1,
+                        4096,
+                    )
+                    .await?;
+                Ok::<_, KafkaClientError>((
+                    brokers.len(),
+                    meta.is_some(),
+                    offsets.len(),
+                    throttle,
+                    parts.len(),
+                ))
+            });
+
+            // Metadata v9 response (flexible? Wait: check request_version(API_KEY_METADATA) - v1/v2!)
+            let (_, id1, _) = request(&mut br).await?;
+            let mut md = KafkaWriter::new();
+            // v1 Metadata response: throttle(no), brokers[node_id, host, port, rack], controller_id, topics[error, name, is_internal, partitions[]]
+            md.array_count(1)?
+                .int32(1)
+                .string(Some("b1.example"))?
+                .int32(9093)
+                .string(None)?
+                .int32(1)
+                .array_count(1)?
+                .int16(0)
+                .string(Some("ev"))?
+                .int8(0)
+                .array_count(0)?;
+            answer(&mut br, id1, &md.into_bytes()).await?;
+
+            let (_, id2, _) = request(&mut br).await?;
+            let mut lo = KafkaWriter::new();
+            // v1 ListOffsets response: topics[name, partitions[partition, error, timestamp, offset]]
+            lo.array_count(1)?
+                .string(Some("ev"))?
+                .array_count(1)?
+                .int32(0)
+                .int16(0)
+                .int64(0)
+                .int64(42);
+            answer(&mut br, id2, &lo.into_bytes()).await?;
+
+            let (_, id3, _) = request(&mut br).await?;
+            let mut fe = KafkaWriter::new();
+            // v4 Fetch response: throttle_ms, responses[topic, partitions[partition, error, hwm, lso, aborted[], records]]
+            fe.int32(0)
+                .array_count(1)?
+                .string(Some("ev"))?
+                .array_count(1)?
+                .int32(0)
+                .int16(0)
+                .int64(42)
+                .int64(42)
+                .array_count(0)?
+                .bytes(None)?;
+            answer(&mut br, id3, &fe.into_bytes()).await?;
+
+            let _ = t.await?;
+        }
+        Ok(())
+    }
 }

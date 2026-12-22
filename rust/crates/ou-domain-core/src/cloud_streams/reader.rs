@@ -660,6 +660,7 @@ async fn try_read_azure(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     #[test]
     fn definitions_are_read_as_the_reads_keep_them() {
@@ -711,5 +712,279 @@ mod tests {
         );
         let chunks = chunk(&[resource(3), resource(3), resource(5)], 10);
         assert_eq!(chunks.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn cloud_streams_reader_caches_offsets_delivery_and_pg_skip_error_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        reset();
+        // Cache keep/kept eviction beyond MAX_CACHED_CONNECTIONS
+        for i in 0..=(MAX_CACHED_CONNECTIONS + 2) {
+            keep(&NAMESPACES, &format!("k-{i}"), Vec::new());
+        }
+        assert!(kept(&NAMESPACES, "k-0", NAMESPACES_TTL).is_none());
+        assert!(kept(
+            &NAMESPACES,
+            &format!("k-{}", MAX_CACHED_CONNECTIONS + 2),
+            NAMESPACES_TTL
+        )
+        .is_some());
+        reset();
+
+        // read_definitions with numeric and bool values
+        let defs = read_definitions(Some(&json!({
+            "azureMetricDefinitions": {
+                "Microsoft.Storage/storageAccounts": {
+                    "metrics": [{"name": 42, "aggregation": true, "unit": 1, "grain": "pt5m"}]
+                }
+            }
+        })));
+        assert_eq!(defs.len(), 1);
+
+        // with_cached_offsets: None cache & LocalCacheBackend with higher/lower/invalid values
+        let cid = Uuid::new_v4();
+        let ns = EventHubNamespace {
+            name: "ns1".into(),
+            region: "eastus".into(),
+            host: "ns1.servicebus.windows.net".into(),
+        };
+        let mut stored = StreamOffsets::new();
+        stored.insert("ns1".into(), BTreeMap::from([(0, 10), (1, 50)]));
+        let no_cache = with_cached_offsets(None, cid, std::slice::from_ref(&ns), &stored).await;
+        assert_eq!(no_cache["ns1"][&0], 10);
+
+        let cache = ou_cache::LocalCacheBackend::new(100);
+        cache
+            .set(
+                &cached_offset_key(cid, "ns1", 0),
+                "25".into(),
+                CACHED_OFFSET_TTL,
+            )
+            .await?;
+        cache
+            .set(
+                &cached_offset_key(cid, "ns1", 1),
+                "5".into(),
+                CACHED_OFFSET_TTL,
+            )
+            .await?;
+        cache
+            .set(
+                &cached_offset_key(cid, "ns1", 2),
+                "not-a-num".into(),
+                CACHED_OFFSET_TTL,
+            )
+            .await?;
+        let merged =
+            with_cached_offsets(Some(&cache), cid, std::slice::from_ref(&ns), &stored).await;
+        assert_eq!(merged["ns1"][&0], 25);
+        assert_eq!(merged["ns1"][&1], 50);
+        assert!(!merged["ns1"].contains_key(&2));
+
+        // Real PG paths for try_read_azure / read_azure / resources_of / write_offsets / Delivery
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let conn_aws = Uuid::new_v4();
+        let conn_az = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'StreamProj', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("sp-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudConnection" ("_id", "projectId", "name", "provider", "secrets", "isEnabled", "streamKeyCreatedAt", "createdAt", "updatedAt", "version")
+               VALUES ($1, $3, 'AWS', 'aws', '{}'::jsonb, TRUE, NOW(), NOW(), NOW(), 1),
+                      ($2, $3, 'AZ', 'azure', '{}'::jsonb, TRUE, NOW(), NOW(), NOW(), 1)"#,
+        )
+        .bind(conn_aws)
+        .bind(conn_az)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudResource" (
+                   "_id", "projectId", "cloudConnectionId", "name", "slug", "resourceIdentifier", "providerResourceId",
+                   "cloudProvider", "cloudResourceType", "cloudResourceGroup", "cloudRegion",
+                   "cloudAccountId", "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, $3, 'vm1', $4, '/subscriptions/s1/vm1', '/subscriptions/s1/vm1', 'azure', 'Microsoft.Compute/virtualMachines', 'rg1', 'EastUS', 'SUB-1', NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(conn_az)
+        .bind(format!("az-vm-{}", Uuid::new_v4().simple()))
+        .execute(&pool)
+        .await?;
+
+        let r1 = resources_of(&pool, conn_az).await?;
+        assert_eq!(r1.len(), 1);
+        let r2 = resources_of(&pool, conn_az).await?;
+        assert_eq!(r2.len(), 1);
+
+        #[derive(Debug)]
+        struct StubAdmission(Result<bool, String>);
+        #[async_trait]
+        impl StreamAdmission for StubAdmission {
+            async fn is_admitted(&self, _project_id: Uuid) -> Result<bool, String> {
+                self.0.clone()
+            }
+        }
+        #[derive(Debug)]
+        struct StubConnector;
+        #[async_trait]
+        impl super::super::event_hubs::KafkaConnector for StubConnector {
+            async fn connect(
+                &self,
+                _host: &str,
+                _port: u16,
+                _timeout: Duration,
+            ) -> Result<
+                Box<dyn super::super::event_hubs::KafkaStream>,
+                super::super::kafka_client::KafkaClientError,
+            > {
+                Err(super::super::kafka_client::KafkaClientError::Connection(
+                    "stub".into(),
+                ))
+            }
+        }
+        #[derive(Debug)]
+        struct StubImporter(bool);
+        #[async_trait]
+        impl ou_workers::TelemetryImporter for StubImporter {
+            async fn admit(&self, _project_id: Uuid) -> Result<bool, String> {
+                Ok(true)
+            }
+            async fn import_metrics(
+                &self,
+                _project_id: Uuid,
+                _source: &str,
+                _payload: &Value,
+            ) -> Result<usize, String> {
+                if self.0 {
+                    Ok(1)
+                } else {
+                    Err("queue full".into())
+                }
+            }
+            async fn import_logs(
+                &self,
+                _project_id: Uuid,
+                _source: &str,
+                _payload: &Value,
+            ) -> Result<usize, String> {
+                if self.0 {
+                    Ok(1)
+                } else {
+                    Err("queue full".into())
+                }
+            }
+        }
+
+        let clouds = Clouds::local(
+            "http://127.0.0.1:1",
+            crate::cloud_savings::aws::AwsKeys {
+                access_key_id: "k".into(),
+                secret_access_key: "s".into(),
+                session_token: None,
+            },
+        )?;
+        let ok_imp = StubImporter(true);
+        let conn_stub = StubConnector;
+        let adm_yes = StubAdmission(Ok(true));
+        let deps = StreamReadDeps {
+            pool: &pool,
+            clouds: &clouds,
+            connector: &conn_stub,
+            importer: &ok_imp,
+            admission: &adm_yes,
+            cache: Some(&cache),
+            encryption_secret: "",
+            previous_encryption_secret: None,
+        };
+        let now = Utc::now();
+
+        // Missing connection -> Skipped
+        assert_eq!(
+            read_azure(&deps, Uuid::new_v4(), now).await.status,
+            StreamReadStatus::Skipped
+        );
+        // Non-azure -> Skipped
+        assert_eq!(
+            read_azure(&deps, conn_aws, now).await.status,
+            StreamReadStatus::Skipped
+        );
+        // Missing streamState -> Skipped
+        assert_eq!(
+            read_azure(&deps, conn_az, now).await.status,
+            StreamReadStatus::Skipped
+        );
+
+        // Set streamState via write_offsets
+        let st = AzureCloudStreamState {
+            host_subscription_id: "11111111-1111-1111-1111-111111111111".into(),
+            offsets: StreamOffsets::new(),
+        };
+        write_offsets(&pool, conn_az, &st, StreamOffsets::new()).await?;
+
+        // Admission denied -> Skipped
+        let adm_no = StubAdmission(Ok(false));
+        let deps_no = StreamReadDeps {
+            admission: &adm_no,
+            ..deps
+        };
+        assert_eq!(
+            read_azure(&deps_no, conn_az, now).await.status,
+            StreamReadStatus::Skipped
+        );
+
+        // Admission error -> Failed
+        let adm_err = StubAdmission(Err("down".into()));
+        let deps_err = StreamReadDeps {
+            admission: &adm_err,
+            ..deps
+        };
+        assert_eq!(
+            read_azure(&deps_err, conn_az, now).await.status,
+            StreamReadStatus::Failed
+        );
+
+        // Missing Azure creds -> Failed (note_refusal)
+        assert_eq!(
+            read_azure(&deps, conn_az, now).await.status,
+            StreamReadStatus::Failed
+        );
+
+        // Delivery::on_offset & Delivery::deliver
+        let delivery = Delivery {
+            deps: &deps,
+            project_id: pid,
+            connection_id: conn_az,
+            context: AzureStreamContext {
+                service_name: "svc".into(),
+                connection_id: conn_az.to_string(),
+                resources: r1,
+                definitions: defs,
+            },
+            sightings: Mutex::new(Vec::new()),
+        };
+        delivery.on_offset("ns1", 3, 99).await;
+        assert_eq!(
+            cache.get(&cached_offset_key(conn_az, "ns1", 3)).await?,
+            Some("99".into())
+        );
+        delivery
+            .deliver(EventHubBatch {
+                namespace: &ns,
+                partition: 0,
+                records: Vec::new(),
+            })
+            .await
+            .map_err(|e| format!("{e}"))?;
+        reset();
+        Ok(())
     }
 }

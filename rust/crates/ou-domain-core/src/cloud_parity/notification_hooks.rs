@@ -1371,6 +1371,100 @@ mod coverage_push_tests {
         .fetch_one(&pool)
         .await?;
         assert!(sms_c2);
+
+        // 4. apply_amazon_ses_rules (SMTP skip, invalid auth, IAM role bad ARN/missing region/valid)
+        let mut smtp_only = Map::from_iter([("transportType".into(), json!("SMTP"))]);
+        apply_amazon_ses_rules(&mut smtp_only, None)?;
+        let mut bad_auth = Map::from_iter([
+            ("transportType".into(), json!("Amazon SES")),
+            ("amazonSesAuthenticationType".into(), json!("Magic")),
+        ]);
+        assert!(apply_amazon_ses_rules(&mut bad_auth, None).is_err());
+        let mut bad_arn = Map::from_iter([
+            ("transportType".into(), json!("Amazon SES")),
+            ("amazonSesAuthenticationType".into(), json!("IAM Role")),
+            ("amazonSesRoleArn".into(), json!("not-an-arn")),
+        ]);
+        assert!(apply_amazon_ses_rules(&mut bad_arn, None).is_err());
+        let mut no_reg = Map::from_iter([
+            ("transportType".into(), json!("Amazon SES")),
+            ("amazonSesAuthenticationType".into(), json!("IAM Role")),
+            (
+                "amazonSesRoleArn".into(),
+                json!("arn:aws:iam::123456789012:role/SesSend"),
+            ),
+        ]);
+        assert!(apply_amazon_ses_rules(&mut no_reg, None).is_err());
+        let mut ok_ses = Map::from_iter([
+            ("transportType".into(), json!("Amazon SES")),
+            ("amazonSesAuthenticationType".into(), json!("IAM Role")),
+            (
+                "amazonSesRoleArn".into(),
+                json!("arn:aws:iam::123456789012:role/SesSend"),
+            ),
+            ("amazonSesRegion".into(), json!("us-east-1")),
+            ("amazonSesAccessKeyId".into(), json!("AKIA")),
+        ]);
+        apply_amazon_ses_rules(&mut ok_ses, None)?;
+        assert_eq!(ok_ses.get("amazonSesAccessKeyId"), Some(&Value::Null));
+
+        // 5. validate_custom_channel_transport (bad transport, http ok/bad, mqtt broker/topic/qos/tls/ok)
+        let mut bad_tr = Map::from_iter([("transport".into(), json!("carrier-pigeon"))]);
+        assert!(validate_custom_channel_transport(&mut bad_tr, None).is_err());
+        let mut ok_http = Map::from_iter([
+            ("transport".into(), json!("http")),
+            ("webhookUrl".into(), json!("https://hooks.example.com/a")),
+        ]);
+        validate_custom_channel_transport(&mut ok_http, None)?;
+        let mut bad_mqtt_url = Map::from_iter([
+            ("transport".into(), json!("mqtt")),
+            ("mqttBrokerUrl".into(), json!("http://broker.example.com")),
+        ]);
+        assert!(validate_custom_channel_transport(&mut bad_mqtt_url, None).is_err());
+        let mut bad_mqtt_topic = Map::from_iter([
+            ("transport".into(), json!("mqtt")),
+            (
+                "mqttBrokerUrl".into(),
+                json!("mqtts://broker.example.com:8883"),
+            ),
+        ]);
+        assert!(validate_custom_channel_transport(&mut bad_mqtt_topic, None).is_err());
+        let mut bad_mqtt_qos = Map::from_iter([
+            ("transport".into(), json!("mqtt")),
+            (
+                "mqttBrokerUrl".into(),
+                json!("mqtts://broker.example.com:8883"),
+            ),
+            ("mqttTopicTemplate".into(), json!("alerts/{{id}}")),
+            ("mqttQos".into(), json!(9)),
+        ]);
+        assert!(validate_custom_channel_transport(&mut bad_mqtt_qos, None).is_err());
+        let mut bad_mqtt_tls = Map::from_iter([
+            ("transport".into(), json!("mqtt")),
+            (
+                "mqttBrokerUrl".into(),
+                json!("mqtts://broker.example.com:8883"),
+            ),
+            ("mqttTopicTemplate".into(), json!("alerts/{{id}}")),
+            ("mqttClientCertPem".into(), json!("CERT")),
+        ]);
+        assert!(validate_custom_channel_transport(&mut bad_mqtt_tls, None).is_err());
+        let mut ok_mqtt = Map::from_iter([
+            ("transport".into(), json!("mqtt")),
+            (
+                "mqttBrokerUrl".into(),
+                json!("mqtts://broker.example.com:8883"),
+            ),
+            ("mqttTopicTemplate".into(), json!("alerts/{{id}}")),
+            ("mqttQos".into(), json!(1)),
+            ("mqttClientCertPem".into(), json!("CERT")),
+            ("mqttClientKeyPem".into(), json!("KEY")),
+        ]);
+        validate_custom_channel_transport(&mut ok_mqtt, None)?;
+
+        // 6. repair_host_credential_profile_flags & enqueue_add_channel_to_rules via PG
+        let _ = repair_host_credential_profile_flags(&pool).await?;
+        enqueue_add_channel_to_rules(&pool, Uuid::new_v4()).await;
         Ok(())
     }
 }

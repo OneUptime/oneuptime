@@ -453,6 +453,19 @@ pub async fn read_changes(
 mod tests {
     use super::super::changes::json::or_null;
     use super::*;
+    use crate::cloud_savings::aws::AwsKeys;
+    use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+    use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
+    use axum::extract::Path;
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use axum::Router;
+    use base64::Engine;
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+    use uuid::Uuid;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -467,6 +480,167 @@ mod tests {
             let read = read_gcp_health_event(&case[0], "p");
             assert_eq!(or_null(read), case[1], "{}", case[0]);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn gcp_read_changes_covers_audit_health_org_errors_and_budget() -> TestResult {
+        let key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
+        let der: Pkcs8V1Der<'static> = key.as_der()?;
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            base64::engine::general_purpose::STANDARD.encode(der.as_ref())
+        );
+        let sa = json!({
+            "client_email": "chg@shop-prod.iam.gserviceaccount.com",
+            "private_key": pem,
+            "project_id": "shop-prod"
+        })
+        .to_string();
+
+        let mode = Arc::new(AtomicU8::new(0));
+        let mode_post = Arc::clone(&mode);
+        let mode_get = Arc::clone(&mode);
+        let app = Router::new().route(
+            "/{*rest}",
+            post(move |Path(rest): Path<String>, body: String| {
+                let mode_post = Arc::clone(&mode_post);
+                async move {
+                    if rest.contains("entries:list") {
+                        let m = mode_post.load(Ordering::SeqCst);
+                        if m == 1 {
+                            return (
+                                StatusCode::FORBIDDEN,
+                                json!({"error": {"message": "Permission denied"}}).to_string(),
+                            );
+                        }
+                        if m == 2 {
+                            return (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                json!({"error": {"message": "logging down"}}).to_string(),
+                            );
+                        }
+                        if !body.contains("pageToken") {
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "entries": [{
+                                        "insertId": "ins-1",
+                                        "timestamp": "2026-12-18T10:00:00Z",
+                                        "resource": { "type": "gce_instance", "labels": { "instance_id": "1001", "zone": "us-central1-a" } },
+                                        "protoPayload": {
+                                            "serviceName": "compute.googleapis.com",
+                                            "methodName": "v1.compute.instances.insert",
+                                            "resourceName": "projects/shop-prod/zones/us-central1-a/instances/vm-1",
+                                            "authenticationInfo": { "principalEmail": "ops@example.com" }
+                                        }
+                                    }],
+                                    "nextPageToken": "p2"
+                                })
+                                .to_string(),
+                            );
+                        }
+                        return (StatusCode::OK, json!({ "entries": [] }).to_string());
+                    }
+                    (
+                        StatusCode::OK,
+                        json!({ "access_token": "gcp-chg-tok", "expires_in": 3600 }).to_string(),
+                    )
+                }
+            })
+            .get(move |Path(rest): Path<String>| {
+                let mode_get = Arc::clone(&mode_get);
+                async move {
+                    if rest.contains("/events") {
+                        if mode_get.load(Ordering::SeqCst) == 1 {
+                            return (
+                                StatusCode::FORBIDDEN,
+                                json!({"error": {"message": "API not enabled"}}).to_string(),
+                            );
+                        }
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "events": [{
+                                    "name": "projects/shop-prod/locations/global/events/ev-1",
+                                    "title": "Compute outage",
+                                    "state": "ACTIVE",
+                                    "updateTime": "2026-12-18T10:02:00Z",
+                                    "eventImpacts": [{ "product": { "productName": "Compute Engine" } }]
+                                }]
+                            })
+                            .to_string(),
+                        );
+                    }
+                    (StatusCode::OK, json!({}).to_string())
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let clouds = Clouds::local(
+            &base,
+            AwsKeys {
+                access_key_id: "k".into(),
+                secret_access_key: "s".into(),
+                session_token: None,
+            },
+        )?;
+        let now = DateTime::parse_from_rfc3339("2026-12-18T10:05:00Z")?.with_timezone(&Utc);
+        let settings = ConnectionSettings {
+            project_id: Uuid::nil(),
+            connection_id: Uuid::nil(),
+            provider: "gcp".into(),
+            config: Map::from_iter([
+                ("readScope".into(), json!("organization")),
+                ("organizationId".into(), json!("12345")),
+            ]),
+            secrets: Map::from_iter([("serviceAccountJson".into(), json!(sa))]),
+        };
+        let mut state = Map::from_iter([(
+            "organizationAccounts".into(),
+            json!([{"id": "shop-prod", "name": "Shop Prod"}]),
+        )]);
+        let budget = ReadBudget::new(100, Duration::from_secs(10));
+
+        // 1. Happy path: paginated audit log + keep_audit_records + Service Health event
+        let r1 = read_changes(&clouds, &settings, &mut state, now, &budget, true)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(r1.complete);
+        assert_eq!(r1.audit_records.len(), 1);
+        assert!(!r1.changes.is_empty());
+
+        // 2. Permission error -> refused warning + pauses health
+        mode.store(1, Ordering::SeqCst);
+        state.remove("healthReadAt");
+        let r2 = read_changes(&clouds, &settings, &mut state, now, &budget, false)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(!r2.complete);
+        assert!(r2.warnings.iter().any(|w| w.contains("Logs Viewer")));
+
+        // 3. Non-permission 500 error -> project warning; paused health skipped
+        mode.store(2, Ordering::SeqCst);
+        state.remove("healthReadAt");
+        let r3 = read_changes(&clouds, &settings, &mut state, now, &budget, false)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(!r3.complete);
+        assert!(r3.warnings.iter().any(|w| w.contains("shop-prod")));
+
+        // 4. Budget spent -> incomplete
+        let zero = ReadBudget::new(0, Duration::from_secs(10));
+        let r4 = read_changes(&clouds, &settings, &mut state, now, &zero, false)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(!r4.complete);
+
+        srv.abort();
         Ok(())
     }
 }

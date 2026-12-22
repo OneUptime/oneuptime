@@ -1195,6 +1195,185 @@ mod tests {
             .eq(&LiveReadFailure::Refused(
                 "The account's cloud connection does not read the account 123 any more, so it is not read live through it. Connect the account again under Cloud → Connect.".into()
             )));
+
+        // is_in_account & secret_values_of with GCP serviceAccountJson
+        let gcp_settings = ConnectionSettings {
+            project_id: Uuid::nil(),
+            connection_id: Uuid::nil(),
+            provider: "gcp".into(),
+            config: Map::new(),
+            secrets: Map::from_iter([(
+                "serviceAccountJson".into(),
+                json!(json!({
+                    "private_key": "-----BEGIN PRIVATE KEY-----longsecret",
+                    "private_key_id": "key-id-12345678"
+                })
+                .to_string()),
+            )]),
+        };
+        let sv = secret_values_of(&gcp_settings);
+        assert!(sv.iter().any(|s| s == "key-id-12345678"));
+
+        assert!(is_in_account(
+            CloudProvider::Aws,
+            &aws_cmd.resource.clone().ok_or("res")?,
+            "other",
+            true
+        ));
+        let az_res = ParsedCloudResource {
+            provider: CloudProvider::Azure,
+            id: "/subscriptions/ABC/vm".into(),
+            account_id: "ABC".into(),
+            region: Some("eastus".into()),
+            zone: None,
+            kind: Some("vm"),
+            parts: std::collections::BTreeMap::new(),
+        };
+        assert!(is_in_account(CloudProvider::Azure, &az_res, "abc", false));
+        let empty_res = ParsedCloudResource {
+            account_id: String::new(),
+            ..az_res.clone()
+        };
+        assert!(!is_in_account(CloudProvider::Aws, &empty_res, "123", false));
+
+        // take_live_read with LocalCacheBackend & without cache
+        let cid = Uuid::new_v4();
+        let deps_cached = LiveReadDeps {
+            cache: Some(Arc::new(ou_cache::LocalCacheBackend::new(100))),
+            ..deps
+        };
+        assert!(take_live_read(&deps_cached, cid, 1_700_000_000_000).await);
+
+        // run() early refusals: non-cloud resource, bad tokenization, unknown command
+        let non_cloud = run(
+            &deps_cached,
+            &LiveReadRequest {
+                project_id: Uuid::new_v4(),
+                resource_type: AiResourceType::Host,
+                cloud_account_id: Uuid::new_v4(),
+                command: "cloud describe x".into(),
+            },
+        )
+        .await;
+        assert!(!non_cloud.ok);
+
+        let bad_quote = run(
+            &deps_cached,
+            &LiveReadRequest {
+                project_id: Uuid::new_v4(),
+                resource_type: AiResourceType::AwsAccount,
+                cloud_account_id: Uuid::new_v4(),
+                command: "cloud describe \"unterminated".into(),
+            },
+        )
+        .await;
+        assert!(!bad_quote.ok);
+
+        let bad_cmd = run(
+            &deps_cached,
+            &LiveReadRequest {
+                project_id: Uuid::new_v4(),
+                resource_type: AiResourceType::AwsAccount,
+                cloud_account_id: Uuid::new_v4(),
+                command: "cloud nonsense".into(),
+            },
+        )
+        .await;
+        assert!(!bad_cmd.ok);
+
+        // PG paths: read_account, read_connection, find_inventory_row, run() missing account & disabled connection
+        let Some((_db, pg)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let conn_id = Uuid::new_v4();
+        let acct_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'LiveReadP', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("lr-{}", pid.simple()))
+        .execute(&pg)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudConnection" ("_id", "projectId", "name", "provider", "secrets", "isEnabled", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'AWS Off', 'aws', '{}'::jsonb, FALSE, NOW(), NOW(), 1)"#,
+        )
+        .bind(conn_id)
+        .bind(pid)
+        .execute(&pg)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudAccount" ("_id", "projectId", "cloudConnectionId", "provider", "accountId", "name", "isAiLogReadEnabled", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, 'aws', '111122223333', 'Prod', FALSE, NOW(), NOW(), 1)"#,
+        )
+        .bind(acct_id)
+        .bind(pid)
+        .bind(conn_id)
+        .execute(&pg)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudResource" (
+                   "_id", "projectId", "cloudConnectionId", "name", "slug", "resourceIdentifier", "providerResourceId",
+                   "cloudProvider", "cloudResourceType", "cloudRegion", "cloudAccountId",
+                   "isArchived", "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, $3, 'i-1', $4, 'arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0',
+                         'arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0',
+                         'aws', 'AWS::EC2::Instance', 'us-east-1', '111122223333', FALSE, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(conn_id)
+        .bind(format!("cr-{}", Uuid::new_v4().simple()))
+        .execute(&pg)
+        .await?;
+
+        assert!(read_account(&pg, pid, acct_id, CloudProvider::Aws)
+            .await?
+            .is_some());
+        assert!(read_account(&pg, pid, Uuid::new_v4(), CloudProvider::Aws)
+            .await?
+            .is_none());
+        assert!(read_connection(&pg, pid, conn_id).await?.is_some());
+        assert!(read_connection(&pg, pid, Uuid::new_v4()).await?.is_none());
+        assert!(find_inventory_row(
+            &pg,
+            pid,
+            CloudProvider::Aws,
+            "111122223333",
+            "arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0",
+        )
+        .await?
+        .is_some());
+
+        let pg_deps = LiveReadDeps {
+            pool: pg,
+            ..deps_cached
+        };
+        let missing_acct = run(
+            &pg_deps,
+            &LiveReadRequest {
+                project_id: pid,
+                resource_type: AiResourceType::AwsAccount,
+                cloud_account_id: Uuid::new_v4(),
+                command: "cloud describe --resource arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0".into(),
+            },
+        )
+        .await;
+        assert!(!missing_acct.ok);
+
+        let disabled_conn = run(
+            &pg_deps,
+            &LiveReadRequest {
+                project_id: pid,
+                resource_type: AiResourceType::AwsAccount,
+                cloud_account_id: acct_id,
+                command: "cloud describe --resource arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0".into(),
+            },
+        )
+        .await;
+        assert!(!disabled_conn.ok);
         Ok(())
     }
 }

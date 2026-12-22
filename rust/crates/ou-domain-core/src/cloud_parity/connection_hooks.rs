@@ -1698,5 +1698,169 @@ mod tests {
         );
         assert_eq!(merged_cfg.get("b"), Some(&Value::Null));
         assert_eq!(merged_cfg.get("c"), Some(&json!(3)));
+
+        // 4. validate_outbound_http_url & validate_config_urls
+        assert!(validate_outbound_http_url("not-a-url", "u", false).is_err());
+        assert!(validate_outbound_http_url("ftp://example.com", "u", false).is_err());
+        assert!(validate_outbound_http_url("http://localhost/x", "u", true).is_err());
+        assert!(validate_outbound_http_url("http://127.0.0.1/x", "u", true).is_err());
+        assert!(validate_outbound_http_url("http://10.0.0.1/x", "u", false).is_err());
+        assert!(validate_outbound_http_url("http://10.0.0.1/x", "u", true).is_ok());
+        assert!(validate_outbound_http_url("http://svc.cluster.local/x", "u", false).is_err());
+        assert!(validate_outbound_http_url("https://api.example.com/v1", "u", false).is_ok());
+        let cfg_urls = Map::from_iter([
+            ("apiUrl".into(), json!("https://api.example.com")),
+            ("customEndpoint".into(), json!("http://127.0.0.1/bad")),
+        ]);
+        assert!(validate_config_urls(&cfg_urls, false).is_err());
+        assert!(validate_config_urls(
+            &Map::from_iter([("apiUrl".into(), json!("https://api.example.com"))]),
+            false
+        )
+        .is_ok());
+
+        // 5. single_query_uuid, extract_uuid_value, is_valid_role_arn_str, random_hex_secret_32, WAF helpers
+        let u = Uuid::new_v4();
+        assert_eq!(
+            single_query_uuid(
+                &Map::from_iter([("_id".into(), json!(u.to_string()))]),
+                "conn"
+            )
+            .ok(),
+            Some(u)
+        );
+        assert_eq!(
+            single_query_uuid(
+                &Map::from_iter([("_id".into(), json!({"value": u.to_string()}))]),
+                "conn"
+            )
+            .ok(),
+            Some(u)
+        );
+        assert!(single_query_uuid(&Map::new(), "conn").is_err());
+        assert!(
+            single_query_uuid(&Map::from_iter([("_id".into(), json!("bad"))]), "conn").is_err()
+        );
+        assert_eq!(
+            extract_uuid_value(Some(&json!({"_id": u.to_string()}))),
+            Some(u)
+        );
+        assert_eq!(extract_uuid_value(Some(&json!(42))), None);
+        assert_eq!(random_hex_secret_32().len(), 64);
+        assert!(is_valid_role_arn_str(
+            "arn:aws:iam::123456789012:role/ReadOnly"
+        ));
+        assert!(!is_valid_role_arn_str("arn:aws:iam::short:role/ReadOnly"));
+        assert!(is_waf_blocklist_on(Some(&json!("rule"))));
+        assert!(is_waf_blocklist_on(Some(&json!("code"))));
+        assert!(!is_waf_blocklist_on(Some(&json!("off"))));
+        assert!(does_waf_blocklist_add_rule(Some(&json!("rule"))));
+        assert!(!does_waf_blocklist_add_rule(Some(&json!("code"))));
+        assert_eq!(
+            waf_blocklist_setting_title("azure"),
+            "Block addresses in Azure WAF"
+        );
+        assert_eq!(
+            waf_blocklist_setting_title("gcp"),
+            "Block addresses in Cloud Armor"
+        );
+        assert_eq!(
+            waf_blocklist_setting_title("aws"),
+            "Block addresses in AWS WAF"
+        );
+
+        // 6. validate_and_derive_cloud (AWS role/keys/missing, Azure, GCP, unknown)
+        let mut aws_role = Map::from_iter([(
+            "roleArn".into(),
+            json!("arn:aws:iam::123456789012:role/ReadOnly"),
+        )]);
+        assert_eq!(
+            validate_and_derive_cloud("aws", &mut aws_role, &Map::new())
+                .ok()
+                .as_deref(),
+            Some("AWS 123456789012")
+        );
+        let mut aws_bad_role = Map::from_iter([("roleArn".into(), json!("bad-arn"))]);
+        assert!(validate_and_derive_cloud("aws", &mut aws_bad_role, &Map::new()).is_err());
+        let mut aws_ak = Map::new();
+        let aws_sec = Map::from_iter([
+            ("accessKeyId".into(), json!("AKIA123")),
+            ("secretAccessKey".into(), json!("sec")),
+        ]);
+        assert_eq!(
+            validate_and_derive_cloud("aws", &mut aws_ak, &aws_sec)
+                .ok()
+                .as_deref(),
+            Some("AWS")
+        );
+        assert!(validate_and_derive_cloud("aws", &mut Map::new(), &Map::new()).is_err());
+
+        let mut az_cfg = Map::new();
+        assert!(validate_and_derive_cloud("azure", &mut az_cfg, &Map::new()).is_err());
+        az_cfg.insert("tenantId".into(), json!("t1"));
+        az_cfg.insert("clientId".into(), json!("not-a-uuid"));
+        assert!(validate_and_derive_cloud("azure", &mut az_cfg, &Map::new()).is_err());
+        az_cfg.insert("clientId".into(), json!(u.to_string()));
+        assert!(validate_and_derive_cloud("azure", &mut az_cfg, &Map::new()).is_err());
+        assert_eq!(
+            validate_and_derive_cloud(
+                "azure",
+                &mut az_cfg,
+                &Map::from_iter([("clientSecret".into(), json!("s"))])
+            )
+            .ok()
+            .as_deref(),
+            Some("Azure")
+        );
+
+        let mut gcp_cfg = Map::new();
+        assert!(validate_and_derive_cloud("gcp", &mut gcp_cfg, &Map::new()).is_err());
+        assert!(validate_and_derive_cloud(
+            "gcp",
+            &mut gcp_cfg,
+            &Map::from_iter([("serviceAccountKey".into(), json!("{bad"))])
+        )
+        .is_err());
+        assert!(validate_and_derive_cloud(
+            "gcp",
+            &mut gcp_cfg,
+            &Map::from_iter([(
+                "serviceAccountJson".into(),
+                json!(r#"{"client_email":"a"}"#)
+            )])
+        )
+        .is_err());
+        let gcp_sa_with_proj = json!({
+            "client_email": "sa@p.iam.gserviceaccount.com",
+            "private_key": "KEY",
+            "project_id": "proj-1"
+        })
+        .to_string();
+        assert_eq!(
+            validate_and_derive_cloud(
+                "gcp",
+                &mut gcp_cfg,
+                &Map::from_iter([("serviceAccountJson".into(), json!(gcp_sa_with_proj))])
+            )
+            .ok()
+            .as_deref(),
+            Some("Google Cloud proj-1")
+        );
+        let gcp_sa_no_proj = json!({
+            "client_email": "sa@p.iam.gserviceaccount.com",
+            "private_key": "KEY"
+        })
+        .to_string();
+        assert_eq!(
+            validate_and_derive_cloud(
+                "gcp",
+                &mut Map::new(),
+                &Map::from_iter([("serviceAccountJson".into(), json!(gcp_sa_no_proj))])
+            )
+            .ok()
+            .as_deref(),
+            Some("Google Cloud")
+        );
+        assert!(validate_and_derive_cloud("other", &mut Map::new(), &Map::new()).is_err());
     }
 }

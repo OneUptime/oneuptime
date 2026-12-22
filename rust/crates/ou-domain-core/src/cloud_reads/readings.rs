@@ -768,4 +768,265 @@ mod tests {
         assert!(has_moved(0.0, 1.0));
         assert!(!has_moved(10.0, 14.0));
     }
+
+    #[tokio::test]
+    async fn readings_collect_merge_write_reasons_and_pg_write_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. collect: invalid payload, empty metric, histogram skipped, zero timestamp, AWS additive Sum series, Azure split metadata_ series
+        let ts_ns = at("2026-12-18T10:00:00Z")
+            .timestamp_nanos_opt()
+            .ok_or("ts")? as u64;
+        let sqs_payload = json!({
+            "resourceMetrics": [{
+                "resource": {
+                    "attributes": [
+                        {"key": "cloud.provider", "value": {"stringValue": "aws"}},
+                        {"key": "cloud.account.id", "value": {"stringValue": "111122223333"}},
+                        {"key": "cloud.region", "value": {"stringValue": "us-east-1"}}
+                    ]
+                },
+                "scopeMetrics": [{
+                    "metrics": [
+                        {"name": "", "gauge": {"dataPoints": []}},
+                        {"name": "amazonaws.com/AWS/SQS/ApproximateNumberOfMessagesVisible", "histogram": {"dataPoints": []}},
+                        {
+                            "name": "amazonaws.com/AWS/SQS/NumberOfMessagesSent",
+                            "sum": {
+                                "dataPoints": [
+                                    {
+                                        "timeUnixNano": "0",
+                                        "asDouble": 1.0,
+                                        "attributes": [
+                                            {"key": "Namespace", "value": {"stringValue": "AWS/SQS"}},
+                                            {"key": "MetricName", "value": {"stringValue": "NumberOfMessagesSent"}},
+                                            {"key": "Dimensions", "value": {"kvlistValue": {"values": [
+                                                {"key": "QueueName", "value": {"stringValue": "q1"}}
+                                            ]}}}
+                                        ]
+                                    },
+                                    {
+                                        "timeUnixNano": ts_ns.to_string(),
+                                        "asDouble": 10.0,
+                                        "attributes": [
+                                            {"key": "Namespace", "value": {"stringValue": "AWS/SQS"}},
+                                            {"key": "MetricName", "value": {"stringValue": "NumberOfMessagesSent"}},
+                                            {"key": "Dimensions", "value": {"kvlistValue": {"values": [
+                                                {"key": "QueueName", "value": {"stringValue": "q1"}},
+                                                {"key": "Part", "value": {"stringValue": "a"}}
+                                            ]}}}
+                                        ]
+                                    },
+                                    {
+                                        "timeUnixNano": ts_ns.to_string(),
+                                        "asDouble": 15.0,
+                                        "attributes": [
+                                            {"key": "Namespace", "value": {"stringValue": "AWS/SQS"}},
+                                            {"key": "MetricName", "value": {"stringValue": "NumberOfMessagesSent"}},
+                                            {"key": "Dimensions", "value": {"kvlistValue": {"values": [
+                                                {"key": "QueueName", "value": {"stringValue": "q1"}},
+                                                {"key": "Part", "value": {"stringValue": "b"}}
+                                            ]}}}
+                                        ]
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }]
+            }]
+        });
+        let azure_sb_payload = json!({
+            "resourceMetrics": [{
+                "resource": {
+                    "attributes": [
+                        {"key": "cloud.provider", "value": {"stringValue": "azure"}},
+                        {"key": "cloud.account.id", "value": {"stringValue": "sub-1"}},
+                        {"key": "cloud.region", "value": {"stringValue": "eastus"}},
+                        {"key": "azuremonitor.resource_id", "value": {"stringValue": "/subscriptions/sub-1/resourceGroups/rg/providers/Microsoft.ServiceBus/namespaces/ns1"}},
+                        {"key": "type", "value": {"stringValue": "Microsoft.ServiceBus/namespaces"}},
+                        {"key": "name", "value": {"stringValue": "ns1"}}
+                    ]
+                },
+                "scopeMetrics": [{
+                    "metrics": [{
+                        "name": "azure.servicebus.messages.active",
+                        "gauge": {
+                            "dataPoints": [
+                                {
+                                    "timeUnixNano": ts_ns.to_string(),
+                                    "asDouble": 4.0,
+                                    "attributes": [{"key": "metadata_entityname", "value": {"stringValue": "orders"}}]
+                                },
+                                {
+                                    "timeUnixNano": ts_ns.to_string(),
+                                    "asDouble": 6.0,
+                                    "attributes": [{"key": "metadata_entityname", "value": {"stringValue": "billing"}}]
+                                }
+                            ]
+                        }
+                    }]
+                }]
+            }]
+        });
+        let collected = collect(&[json!("not-otlp"), sqs_payload.clone(), azure_sb_payload]);
+        assert!(!collected.is_empty());
+
+        // 2. split_series_signature & aws_additive_series_signature & has_moved non-finite
+        let mut attrs = BTreeMap::new();
+        attrs.insert("metadata_b".into(), "Two".into());
+        attrs.insert("metadata_a".into(), "One".into());
+        assert_eq!(
+            split_series_signature(&attrs),
+            "metadata_a=one\nmetadata_b=two"
+        );
+        assert_eq!(
+            aws_additive_series_signature("amazonaws.com/AWS/Unknown/Nope", &attrs),
+            ""
+        );
+        assert_eq!(
+            aws_additive_series_signature("amazonaws.com/AWS/EC2/CPUUtilization", &attrs),
+            ""
+        );
+        assert!(has_moved(f64::NAN, 1.0));
+        assert!(!has_moved(5.0, 5.0));
+
+        // 3. write_reason: Findings, Readings key mismatch, Metric stored-name change
+        let now = at("2026-12-18T10:05:00Z");
+        let t1 = at("2026-12-18T10:00:00Z").timestamp_millis();
+        let held_cpu = Held {
+            readings: Readings::from([(
+                "aws/ec2/cpuutilization".into(),
+                reading_at(10.0, t1, Some("m1".into())),
+            )]),
+            readings_at: Some(at("2026-12-18T10:00:00Z")),
+            severity: None,
+        };
+        assert_eq!(
+            write_reason(
+                "aws",
+                "AWS::EC2::Instance",
+                &held_cpu,
+                &Readings::from([
+                    (
+                        "aws/ec2/cpuutilization".into(),
+                        reading_at(10.0, t1, Some("m1".into()))
+                    ),
+                    (
+                        "aws/ec2/statuscheckfailed".into(),
+                        reading_at(0.0, t1, None)
+                    ),
+                ]),
+                None,
+                None,
+                now
+            ),
+            Some(WriteReason::Readings)
+        );
+        assert_eq!(
+            write_reason(
+                "aws",
+                "AWS::EC2::Instance",
+                &held_cpu,
+                &Readings::from([(
+                    "aws/ec2/cpuutilization".into(),
+                    reading_at(10.0, t1, Some("m2".into()))
+                )]),
+                None,
+                None,
+                now
+            ),
+            Some(WriteReason::Metric)
+        );
+
+        // 4. from_streamed & merge_collected_readings (older vs newer + disjoint)
+        let mut s_map = HashMap::new();
+        let mut s_reads = BTreeMap::new();
+        s_reads.insert(
+            "aws/ec2/cpuutilization".into(),
+            ou_telemetry::cloud_stream_readings::StreamedReadingValue {
+                value: 88.0,
+                time: "2026-12-18T10:02:00.000Z".into(),
+            },
+        );
+        s_map.insert(
+            "res-1".into(),
+            StreamedCollectedReadings {
+                provider: "aws".into(),
+                resource_type: "AWS::EC2::Instance".into(),
+                readings: s_reads,
+            },
+        );
+        let from_s = from_streamed(s_map.clone());
+        let mut older = HashMap::new();
+        older.insert(
+            "res-1".into(),
+            Collected {
+                provider: "aws".into(),
+                resource_type: "AWS::EC2::Instance".into(),
+                readings: Readings::from([(
+                    "aws/ec2/cpuutilization".into(),
+                    reading_at(20.0, t1, None),
+                )]),
+            },
+        );
+        let merged = merge_collected_readings(&older, &from_s);
+        assert_eq!(
+            merged
+                .get("res-1")
+                .and_then(|c| c.readings.get("aws/ec2/cpuutilization"))
+                .map(|r| r.value),
+            Some(88.0)
+        );
+        let merged2 = merge_collected_readings(&HashMap::new(), &from_s);
+        assert!(merged2.contains_key("res-1"));
+
+        // 5. Closed pool write() logs error and returns default
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+        closed.close().await;
+        let err_res = write(&closed, Uuid::new_v4(), Uuid::new_v4(), &from_s, now).await;
+        assert_eq!(err_res.written, 0);
+
+        // 6. Real PG write_from_payloads_with_streamed & write_from_payloads
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let cid = Uuid::new_v4();
+        let rid = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'ReadProj', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("rp-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudConnection" ("_id", "projectId", "name", "provider", "secrets", "isEnabled", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'AWS', 'aws', '{}'::jsonb, TRUE, NOW(), NOW(), 1)"#,
+        )
+        .bind(cid)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudResource" (
+                   "_id", "projectId", "cloudConnectionId", "name", "slug", "resourceIdentifier",
+                   "cloudProvider", "cloudResourceType", "cloudResourceKind", "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, $3, 'i-1', $4, 'res-1', 'aws', 'AWS::EC2::Instance', 'resource', NOW(), NOW(), 1)"#,
+        )
+        .bind(rid)
+        .bind(pid)
+        .bind(cid)
+        .bind(format!("cr-{}", rid.simple()))
+        .execute(&pool)
+        .await?;
+        let wr = write_from_payloads_with_streamed(&pool, pid, cid, &[], s_map, now).await;
+        assert_eq!(wr.written, 1);
+        let wr2 = write_from_payloads(&pool, pid, cid, &[sqs_payload], now).await;
+        assert_eq!(wr2.written, 0);
+        Ok(())
+    }
 }

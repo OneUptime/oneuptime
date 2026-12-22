@@ -482,4 +482,138 @@ mod tests {
             assert!(read_renames(Some(&wrong)).is_err(), "{wrong}");
         }
     }
+
+    #[tokio::test]
+    async fn network_import_routes_validators_permissions_and_work_pg_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. From<ImportError> for DomainError + permissions_of + over-limit arrays
+        assert!(matches!(
+            DomainError::from(ImportError::NotAuthorized("no".into())),
+            DomainError::NotAuthorized(_)
+        ));
+        assert!(matches!(
+            DomainError::from(ImportError::BadData("bad".into())),
+            DomainError::BadData(_)
+        ));
+        assert!(matches!(
+            DomainError::from(ImportError::Server("srv".into())),
+            DomainError::Internal(_)
+        ));
+        assert!(permissions_of("NoSuchTableXYZ").is_err());
+
+        let too_many_ids: Vec<Value> = (0..=MAX_DEVICES_PER_PLAN)
+            .map(|_| json!(Uuid::new_v4().to_string()))
+            .collect();
+        assert!(read_plan_device_ids(Some(&Value::Array(too_many_ids))).is_err());
+        let too_many_renames: Vec<Value> = (0..=MAX_RENAMES_PER_APPLY)
+            .map(
+                |_| json!({"deviceId": Uuid::new_v4().to_string(), "fromName": "a", "toName": "b"}),
+            )
+            .collect();
+        assert!(read_renames(Some(&Value::Array(too_many_renames))).is_err());
+
+        // 2. assert_can_run_rule: master admin passes, unauthorized fails for both makes_devices=true/false
+        let mut root = InteractionProps::root();
+        root.is_master_admin = true;
+        root.user_id = Some(Uuid::new_v4().to_string());
+        assert!(assert_can_run_rule(
+            &root,
+            "NetworkDeviceAutoImportRule",
+            "auto-import rules",
+            true
+        )
+        .is_ok());
+        assert!(
+            assert_can_run_rule(&root, "NetworkDeviceNamingRule", "naming rules", false).is_ok()
+        );
+        let unauth = InteractionProps::default();
+        assert!(assert_can_run_rule(
+            &unauth,
+            "NetworkDeviceAutoImportRule",
+            "auto-import rules",
+            true
+        )
+        .is_err());
+        assert!(
+            assert_can_run_rule(&unauth, "NetworkDeviceNamingRule", "naming rules", false).is_err()
+        );
+
+        // 3. NetworkWork::of returns None when no PG pool
+        let mem_state = CoreDomainState::with_in_memory_providers(
+            crate::state::CoreDomainConfig::default(),
+            Arc::new(ou_base_api::InMemoryAuthResolver::new("secret")),
+            Arc::new(crate::state::InMemoryCoreStore::new()),
+        );
+        assert!(
+            NetworkWork::of(&mem_state, &Uuid::new_v4().to_string(), &root)
+                .await?
+                .is_none()
+        );
+
+        // 4. Real PG NetworkWork operations
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'NetImp', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("ni-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+
+        let service = Arc::new(build_pg_service(&pool, "", None, false));
+        let mut work_props = root.clone();
+        work_props.tenant_id = Some(pid.to_string());
+        work_props.user_tenant_access_permission.insert(
+            pid.to_string(),
+            ou_db_pg::UserTenantAccessPermission {
+                permissions: vec![ou_db_pg::UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        let work = NetworkWork {
+            service,
+            pool: pool.clone(),
+            plans: MonitorPlanCheck::new(
+                false,
+                ou_billing::SubscriptionPlans::default(),
+                usize::MAX,
+            ),
+            project_id: pid,
+            props: work_props,
+        };
+
+        // show_import / stop_import / retry_import missing -> BadData
+        assert!(work.show_import(Uuid::new_v4(), false).await.is_err());
+        assert!(work.stop_import(Uuid::new_v4()).await.is_err());
+        assert!(work.retry_import(Uuid::new_v4()).await.is_err());
+        // latest_import / active_imports / plan_names
+        let latest = work.latest_import(Uuid::new_v4()).await?;
+        assert!(latest.0["import"].is_null());
+        let active = work.active_imports().await?;
+        assert_eq!(active.0["imports"], json!([]));
+        let plan = work.plan_names(&Map::new()).await?;
+        assert!(plan.0.is_object());
+        // run_auto_import_rule missing rule -> BadData
+        assert!(work
+            .run_auto_import_rule(Uuid::new_v4(), true)
+            .await
+            .is_err());
+
+        // preview_for_caller strips ruleId/ruleName for caller without rule read permission
+        let unauth_work = NetworkWork {
+            props: unauth,
+            ..work
+        };
+        assert!(unauth_work.active_imports().await.is_err());
+        let stripped = unauth_work.preview_for_caller(json!({
+            "items": [{"deviceId": "1", "ruleId": "r1", "ruleName": "Rule 1", "name": "sw1"}]
+        }))?;
+        assert!(stripped.0["items"][0].get("ruleId").is_none());
+        assert!(stripped.0["items"][0].get("ruleName").is_none());
+        Ok(())
+    }
 }

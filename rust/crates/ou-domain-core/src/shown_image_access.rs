@@ -764,4 +764,268 @@ mod tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn shown_image_access_and_custom_field_files_pg_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Pure helpers: extract_row_uuid, is_access_refusal, held_custom_field_files, get_image_columns, can_show_images
+        let u = Uuid::new_v4();
+        assert_eq!(
+            extract_row_uuid(Some(&json!(u.to_string()))).as_deref(),
+            Some(u.to_string().as_str())
+        );
+        assert_eq!(
+            extract_row_uuid(Some(&json!({"_type": "ObjectID", "value": u.to_string()})))
+                .as_deref(),
+            Some(u.to_string().as_str())
+        );
+        assert_eq!(extract_row_uuid(Some(&json!(123))), None);
+        assert_eq!(extract_row_uuid(None), None);
+
+        assert!(is_access_refusal(&DbError::NotAuthorized("no".into())));
+        assert!(is_access_refusal(&DbError::BadData("bad".into())));
+        assert!(!is_access_refusal(&DbError::Database("pg".into())));
+        assert!(!is_access_refusal(&DbError::ServiceUnavailable(
+            "down".into()
+        )));
+        assert!(!is_access_refusal(&DbError::QueryTimeout("slow".into())));
+
+        let f1 = Uuid::new_v4().to_string();
+        let f2 = Uuid::new_v4().to_string();
+        let held = held_custom_field_files(
+            &json!({
+                "single": {"name": "a.png", "fileId": f1},
+                "multi": [
+                    {"name": "a.png", "fileId": f1},
+                    {"name": "b.pdf", "fileId": f2},
+                    {"name": "bad", "fileId": "not-uuid"},
+                    {"fileId": f2},
+                    42
+                ]
+            }),
+            &["single".into(), "multi".into(), "missing".into()],
+        );
+        assert_eq!(held, vec![f1.clone(), f2]);
+
+        let inc_tbl = find_table("Incident").ok_or("Incident table")?;
+        assert!(can_show_images(inc_tbl));
+        assert!(!get_image_columns(inc_tbl).is_empty());
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        // record_shown_images early returns
+        record_shown_images(&pool, "", &[u], &[u], &["tok".into()]).await?;
+        record_shown_images(&pool, "Incident", &[u], &[], &["tok".into()]).await?;
+
+        let pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let team_id = Uuid::new_v4();
+        let file_id = Uuid::new_v4();
+        let state_id = Uuid::new_v4();
+        let sev_id = Uuid::new_v4();
+        let inc_id = Uuid::new_v4();
+        let token = format!("tok-{}", Uuid::new_v4().simple());
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'ImgProj', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("img-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "email", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Img User', $3, NOW(), NOW(), 1)"#,
+        )
+        .bind(uid)
+        .bind(format!("img-{}@example.com", uid.simple()))
+        .bind(format!("img-u-{}", uid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'T', 't', NOW(), NOW(), 1)"#,
+        )
+        .bind(team_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(team_id)
+        .bind(uid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "File" ("_id", "projectId", "name", "file", "fileType", "slug", "isPublic", "imageAccessToken", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'shot.png', $5, 'image/png', $3, FALSE, $4, NOW(), NOW(), 1)"#,
+        )
+        .bind(file_id)
+        .bind(pid)
+        .bind(format!("f-{}", file_id.simple()))
+        .bind(&token)
+        .bind(&[0x89u8, 0x50, 0x4e, 0x47][..])
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Inv', 'inv', '#ff0000', 1, NOW(), NOW(), 1)"#,
+        )
+        .bind(state_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Sev1', 'sev1', '#ff0000', 1, NOW(), NOW(), 1)"#,
+        )
+        .bind(sev_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentCustomField" ("_id", "projectId", "name", "customFieldType", "createdAt", "updatedAt", "version")
+               VALUES ($1, $3, 'notes_md', 'Markdown', NOW(), NOW(), 1),
+                      ($2, $3, 'attachment', 'File', NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Incident" (
+                   "_id", "projectId", "title", "slug", "description", "customFields",
+                   "currentIncidentStateId", "incidentSeverityId", "declaredAt",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, 'Outage', 'outage', $3, $4, $5, $6, NOW(), NOW(), NOW(), 1)"#,
+        )
+        .bind(inc_id)
+        .bind(pid)
+        .bind(format!("![img](/file/image/access-token/{token})"))
+        .bind(json!({
+            "notes_md": format!("![cf](/file/image/access-token/{token})"),
+            "attachment": {"name": "a.png", "fileId": file_id.to_string()}
+        }))
+        .bind(state_id)
+        .bind(sev_id)
+        .execute(&pool)
+        .await?;
+
+        // enrich_props_for_project populates user_team_ids
+        let mut user_props = InteractionProps::default();
+        user_props.user_id = Some(uid.to_string());
+        let enriched = enrich_props_for_project(&pool, &user_props, &pid.to_string()).await?;
+        assert_eq!(enriched.user_team_ids, vec![team_id.to_string()]);
+
+        // is_shown_to invalid inputs & before recording ShownImage
+        let mut file_rec = StoredFileRecord {
+            id: "bad-uuid".into(),
+            project_id: Some(pid.to_string()),
+            uploader_user_id: None,
+            image_access_token: Some(token.clone()),
+            is_public: false,
+            is_icon: false,
+            name: "shot.png".into(),
+            mime_type: "image/png".into(),
+            bytes: Vec::new(),
+            readable_record_project_ids: Vec::new(),
+        };
+        let root = InteractionProps::root();
+        assert!(!is_shown_to(&pool, "", None, false, &file_rec, &pid.to_string(), &root).await?);
+        file_rec.id = file_id.to_string();
+        assert!(!is_shown_to(&pool, "", None, false, &file_rec, "bad-pid", &root).await?);
+        let no_tok = StoredFileRecord {
+            image_access_token: None,
+            ..file_rec.clone()
+        };
+        assert!(!is_shown_to(&pool, "", None, false, &no_tok, &pid.to_string(), &root).await?);
+        assert!(!is_shown_to(&pool, "", None, false, &file_rec, &pid.to_string(), &root).await?);
+
+        // record_shown_images + is_shown_to (root -> true, unauthorized -> false)
+        record_shown_images(&pool, "Incident", &[inc_id], &[pid], &[token.clone()]).await?;
+        assert!(is_shown_to(&pool, "", None, false, &file_rec, &pid.to_string(), &root).await?);
+        assert!(
+            !is_shown_to(
+                &pool,
+                "",
+                None,
+                false,
+                &file_rec,
+                &pid.to_string(),
+                &user_props
+            )
+            .await?
+        );
+
+        // read_custom_field_record_for_caller: invalid route/ids -> None, unauthorized -> None, root -> Some with held_file_ids
+        assert!(read_custom_field_record_for_caller(
+            &pool,
+            "",
+            None,
+            false,
+            &pid.to_string(),
+            "unknown-kind",
+            &inc_id.to_string(),
+            &root,
+        )
+        .await?
+        .is_none());
+        assert!(read_custom_field_record_for_caller(
+            &pool,
+            "",
+            None,
+            false,
+            "bad",
+            "incident",
+            &inc_id.to_string(),
+            &root,
+        )
+        .await?
+        .is_none());
+        assert!(read_custom_field_record_for_caller(
+            &pool,
+            "",
+            None,
+            false,
+            &pid.to_string(),
+            "incident",
+            "bad",
+            &root,
+        )
+        .await?
+        .is_none());
+        assert!(read_custom_field_record_for_caller(
+            &pool,
+            "",
+            None,
+            false,
+            &pid.to_string(),
+            "incident",
+            &inc_id.to_string(),
+            &user_props,
+        )
+        .await?
+        .is_none());
+        let cf_rec = read_custom_field_record_for_caller(
+            &pool,
+            "",
+            None,
+            false,
+            &pid.to_string(),
+            "incident",
+            &inc_id.to_string(),
+            &root,
+        )
+        .await?
+        .ok_or("expected custom field record")?;
+        assert_eq!(cf_rec.held_file_ids, vec![file_id.to_string()]);
+        Ok(())
+    }
 }

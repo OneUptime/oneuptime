@@ -518,3 +518,180 @@ async fn forecast_route(
     result.insert("readAt".to_string(), json!(iso_now()));
     Ok(Json(Value::Object(result)))
 }
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn cloud_budget_routes_forecast_and_spend_cover_all_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Pure helpers: id_of, number, period_text, text
+        let u = Uuid::new_v4();
+        let row = Map::from_iter([
+            ("a".into(), json!(u.to_string())),
+            ("b".into(), json!({"_id": u.to_string()})),
+            ("c".into(), json!({"value": u.to_string()})),
+            ("d".into(), json!(42)),
+            ("n1".into(), json!(12.5)),
+            ("n2".into(), json!("bad")),
+            ("t1".into(), json!("  USD  ")),
+            ("t2".into(), json!("   ")),
+        ]);
+        assert_eq!(id_of(&row, "a"), Some(u));
+        assert_eq!(id_of(&row, "b"), Some(u));
+        assert_eq!(id_of(&row, "c"), Some(u));
+        assert_eq!(id_of(&row, "d"), None);
+        assert_eq!(number(&row, "n1"), 12.5);
+        assert_eq!(number(&row, "n2"), 0.0);
+        assert_eq!(text(&row, "t1"), Some("USD"));
+        assert_eq!(text(&row, "t2"), None);
+        assert_eq!(period_text(BudgetPeriod::Month), "month");
+        assert_eq!(period_text(BudgetPeriod::Quarter), "quarter");
+        assert_eq!(period_text(BudgetPeriod::Year), "year");
+        assert!(project_uuid("bad").is_err());
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let Some((_ch_guard, ch)) =
+            ou_db_ch::testing::fresh_clickhouse_tables(&["CloudCostV1"]).await?
+        else {
+            return Ok(());
+        };
+
+        let pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let bid = Uuid::new_v4();
+        let bid_gone_group = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'BudgetRoutes', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("br-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudBudget" (
+                   "_id", "projectId", "name", "scope", "monthlyAmount",
+                   "currency", "period", "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $3, 'Monthly', 'allAccounts', 500, 'USD', 'month', NOW(), NOW(), 1),
+                        ($2, $3, 'OrphanGroup', 'costGroup', 200, 'USD', 'quarter', NOW(), NOW(), 1)"#,
+        )
+        .bind(bid)
+        .bind(bid_gone_group)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+
+        let auth = Arc::new(InMemoryAuthResolver::new("test-secret"));
+        auth.add_project(ProjectAuthState {
+            project_id: pid.to_string(),
+            current_plan: None,
+            is_subscription_unpaid: false,
+            is_blocked: false,
+            requires_sso: false,
+        });
+        let tok = auth.sign_user_jwt(&UserSessionClaims {
+            user_id: uid.to_string(),
+            session_id: Some(Uuid::new_v4().to_string()),
+            is_master_admin: true,
+            exp: Some((Utc::now() + chrono::Duration::hours(1)).timestamp()),
+        })?;
+
+        let pg_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let products = Arc::new(ServerProducts::new(pg_service, "", false));
+        let state_no_ch = Arc::new(BudgetRoutesState {
+            pool: pool.clone(),
+            clickhouse: None,
+            auth: auth.clone(),
+            products: products.clone(),
+        });
+        assert!(format!("{state_no_ch:?}").contains("BudgetRoutesState"));
+        assert!(clickhouse(&state_no_ch).is_err());
+
+        let state = Arc::new(BudgetRoutesState {
+            pool: pool.clone(),
+            clickhouse: Some(ch),
+            auth,
+            products,
+        });
+        let app = routes(state);
+
+        let send = |app: &Router, path: &str, body: Value| {
+            let app = app.clone();
+            let tok = tok.clone();
+            let pid_s = pid.to_string();
+            let path = path.to_string();
+            async move {
+                let req = Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("authorization", format!("Bearer {tok}"))
+                    .header("tenantid", pid_s)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))?;
+                let resp = app.oneshot(req).await?;
+                Ok::<StatusCode, Box<dyn std::error::Error>>(resp.status())
+            }
+        };
+
+        // 1. Forecast route succeeds with explicit currency/basis and with defaults
+        assert_eq!(
+            send(
+                &app,
+                "/cloud-budget/forecast",
+                json!({"scope": "allAccounts", "currency": "USD", "basis": "amortized", "monthsAhead": 3})
+            )
+            .await?,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(
+                &app,
+                "/cloud-budget/forecast",
+                json!({"scope": "allAccounts"})
+            )
+            .await?,
+            StatusCode::OK
+        );
+
+        // 2. Spend route: bad UUID -> 400, missing budget -> 404, orphan costGroup -> 404, valid budget -> 200
+        assert_eq!(
+            send(&app, "/cloud-budget/not-a-uuid/spend", json!({})).await?,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send(
+                &app,
+                &format!("/cloud-budget/{}/spend", Uuid::new_v4()),
+                json!({})
+            )
+            .await?,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            send(
+                &app,
+                &format!("/cloud-budget/{bid_gone_group}/spend"),
+                json!({})
+            )
+            .await?,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            send(&app, &format!("/cloud-budget/{bid}/spend"), json!({})).await?,
+            StatusCode::OK
+        );
+        Ok(())
+    }
+}

@@ -1635,5 +1635,258 @@ mod tests {
             "value": "*Linux*"
         })))
         .is_ok());
+
+        // validate_site_assignment_rule & one_row_id_named_by
+        assert!(validate_site_assignment_rule(None, None, None).is_err());
+        assert!(validate_site_assignment_rule(None, Some(&json!("bad-cidr")), None).is_err());
+        assert!(validate_site_assignment_rule(None, Some(&json!("10.0.0.0/24")), None).is_ok());
+        assert!(validate_site_assignment_rule(
+            Some(&json!({"schemaVersion": 99, "filterCondition": "All", "filters": []})),
+            None,
+            None
+        )
+        .is_err());
+        assert!(validate_site_assignment_rule(
+            Some(&json!({"schemaVersion": 1, "filterCondition": "All", "filters": []})),
+            None,
+            None
+        )
+        .is_err());
+        assert!(validate_site_assignment_rule(
+            Some(
+                &json!({"schemaVersion": 1, "filterCondition": "All", "filters": [
+                    {"field": "subnetCidr", "operator": "Equals", "value": "10.0.0.0/24"}
+                ]})
+            ),
+            None,
+            None
+        )
+        .is_err());
+        assert!(validate_site_assignment_rule(
+            Some(
+                &json!({"schemaVersion": 1, "filterCondition": "All", "filters": [
+                    {"field": "subnetCidr", "operator": "MatchesPattern", "value": "not-cidr"}
+                ]})
+            ),
+            None,
+            None
+        )
+        .is_err());
+        assert!(validate_site_assignment_rule(
+            Some(
+                &json!({"schemaVersion": 1, "filterCondition": "All", "filters": [
+                    {"field": "unknown", "operator": "Equals", "value": "x"}
+                ]})
+            ),
+            None,
+            None
+        )
+        .is_err());
+        assert!(validate_site_assignment_rule(
+            Some(
+                &json!({"schemaVersion": 1, "filterCondition": "All", "filters": [
+                    {"field": "hostnamePattern", "operator": "HasAnyOf", "value": ["a"]}
+                ]})
+            ),
+            None,
+            None
+        )
+        .is_err());
+        assert!(validate_site_assignment_rule(
+            Some(
+                &json!({"schemaVersion": 1, "filterCondition": "All", "filters": [
+                    {"field": "subnetCidr", "operator": "MatchesPattern", "value": "10.1.0.0/16"},
+                    {"field": "hostnamePattern", "operator": "StartsWith", "value": "branch-"}
+                ]})
+            ),
+            None,
+            None
+        )
+        .is_ok());
+
+        let id = Uuid::new_v4();
+        assert_eq!(
+            one_row_id_named_by(&Map::from_iter([("_id".into(), json!(id.to_string()))])),
+            Some(id)
+        );
+        assert_eq!(
+            one_row_id_named_by(&Map::from_iter([(
+                "_id".into(),
+                json!({"_type": "ObjectID", "value": id.to_string()})
+            )])),
+            Some(id)
+        );
+        assert_eq!(
+            one_row_id_named_by(&Map::from_iter([("_id".into(), json!(42))])),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn network_rules_hooks_pg_site_assignment_suppression_and_timeline_coverage_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let mut hooks = ou_db_pg::PgHookRegistry::new();
+        register_network_rule_hooks(&mut hooks)?;
+        let service = ou_db_pg::PgService::new(
+            std::sync::Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig {
+                hooks,
+                ..ou_db_pg::PgServiceConfig::default()
+            },
+        );
+        let pid = Uuid::new_v4();
+        let site_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'NetRules', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("nr-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkSite" ("_id", "projectId", "name", "slug", "depth", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Main', 'main', 0, NOW(), NOW(), 1)"#,
+        )
+        .bind(site_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+
+        let root = ou_db_pg::InteractionProps::root();
+
+        // 1. NetworkSiteAssignmentRuleHooks create & update validation
+        let sar_tbl = ou_db_pg::find_table("NetworkSiteAssignmentRule").ok_or("sar table")?;
+        let created_sar = service
+            .create(
+                sar_tbl,
+                Map::from_iter([
+                    ("projectId".into(), json!(pid.to_string())),
+                    ("siteId".into(), json!(site_id.to_string())),
+                    ("name".into(), json!("Branch CIDR")),
+                    ("subnetCidr".into(), json!("10.20.0.0/16")),
+                ]),
+                &root,
+                Vec::new(),
+            )
+            .await?;
+        let sar_id = created_sar
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("sar id")?
+            .to_string();
+        // Clearing subnetCidr without hostnamePattern is refused by on_before_update
+        assert!(service
+            .update_one_by(
+                sar_tbl,
+                Map::from_iter([("_id".into(), json!(&sar_id))]),
+                Map::from_iter([("subnetCidr".into(), Value::Null)]),
+                &root,
+            )
+            .await
+            .is_err());
+        // Updating non-criteria column skips criteria check cleanly
+        service
+            .update_one_by(
+                sar_tbl,
+                Map::from_iter([("_id".into(), json!(&sar_id))]),
+                Map::from_iter([("name".into(), json!("Branch CIDR 2"))]),
+                &root,
+            )
+            .await?;
+
+        // 2. NetworkTopologySuppressionHooks trims key, rejects empty, rejects duplicate
+        let sup_tbl = ou_db_pg::find_table("NetworkTopologySuppression").ok_or("sup table")?;
+        assert!(service
+            .create(
+                sup_tbl,
+                Map::from_iter([
+                    ("projectId".into(), json!(pid.to_string())),
+                    ("nodeKey".into(), json!("   ")),
+                ]),
+                &root,
+                Vec::new(),
+            )
+            .await
+            .is_err());
+        let _ = service
+            .create(
+                sup_tbl,
+                Map::from_iter([
+                    ("projectId".into(), json!(pid.to_string())),
+                    ("nodeKey".into(), json!("  node-1  ")),
+                ]),
+                &root,
+                Vec::new(),
+            )
+            .await?;
+        assert!(service
+            .create(
+                sup_tbl,
+                Map::from_iter([
+                    ("projectId".into(), json!(pid.to_string())),
+                    ("nodeKey".into(), json!("node-1")),
+                ]),
+                &root,
+                Vec::new(),
+            )
+            .await
+            .is_err());
+
+        // 3. NetworkSiteStatusTimelineHooks refuses deleting current/recent event by ID, allows trimming old event
+        let tl_tbl = ou_db_pg::find_table("NetworkSiteStatusTimeline").ok_or("tl table")?;
+        let ms_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "isOperationalState", "priority", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Healthy', 'healthy', '#00aa00', TRUE, 1, NOW(), NOW(), 1)"#,
+        )
+        .bind(ms_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        let old_ev = Uuid::new_v4();
+        let cur_ev = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "NetworkSiteStatusTimeline" (
+                   "_id", "projectId", "siteId", "monitorStatusId", "startsAt", "endsAt",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $3, $4, $5, NOW() - INTERVAL '180 days', NOW() - INTERVAL '120 days', NOW(), NOW(), 1),
+                        ($2, $3, $4, $5, NOW() - INTERVAL '120 days', NULL, NOW(), NOW(), 1)"#,
+        )
+        .bind(old_ev)
+        .bind(cur_ev)
+        .bind(pid)
+        .bind(site_id)
+        .bind(ms_id)
+        .execute(&pool)
+        .await?;
+
+        // Deleting current row by ID is refused
+        assert!(service
+            .delete_by(
+                tl_tbl,
+                DeleteBy::new(
+                    Map::from_iter([("_id".into(), json!(cur_ev.to_string()))]),
+                    root.clone(),
+                ),
+            )
+            .await
+            .is_err());
+        // Deleting by query trims only the old event and keeps the current event
+        let deleted = service
+            .delete_by(
+                tl_tbl,
+                DeleteBy::new(
+                    Map::from_iter([("siteId".into(), json!(site_id.to_string()))]),
+                    root.clone(),
+                ),
+            )
+            .await?;
+        assert_eq!(deleted, 1);
+        Ok(())
     }
 }
